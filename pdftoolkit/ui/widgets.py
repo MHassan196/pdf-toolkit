@@ -91,6 +91,7 @@ def render_thumb(path: str, w: int = 130, h: int = 165) -> QPixmap:
     p.fillPath(path_, QColor(theme.RAISED))
     ext = Path(path).suffix.lower()
     img = None
+    pad = min(24, int(w * 0.16))
     try:
         if ext in IMAGE_EXT:
             img = QImage(path)
@@ -98,26 +99,27 @@ def render_thumb(path: str, w: int = 130, h: int = 165) -> QPixmap:
             doc = pymupdf.open("pdf", Path(path).read_bytes())
             if not doc.needs_pass and doc.page_count:
                 page = doc[0]
-                zoom = min((w - 24) * 2 / page.rect.width, (h - 24) * 2 / page.rect.height)
+                zoom = min((w - pad) * 2 / page.rect.width, (h - pad) * 2 / page.rect.height)
                 pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False)
                 img = QImage(pix.samples, pix.width, pix.height, pix.stride, QImage.Format_RGB888).copy()
     except Exception:
         img = None
     if img is not None and not img.isNull():
-        img = img.scaled(int((w - 24) * 2), int((h - 24) * 2), Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        img = img.scaled(int((w - pad) * 2), int((h - pad) * 2), Qt.KeepAspectRatio, Qt.SmoothTransformation)
         iw, ih = img.width() / 2, img.height() / 2
         p.drawImage(QRectF((w - iw) / 2, (h - ih) / 2, iw, ih), img)
     else:
         kind = "PDF" if ext == ".pdf" else ext.lstrip(".").upper()[:4]
-        pm = icons.pixmap("lock" if ext == ".pdf" else "file-text", theme.SUB, 34)
-        p.drawPixmap(int(w / 2 - 17), int(h / 2 - 30), pm)
+        isz = max(14, min(34, int(w * 0.4)))
+        pm = icons.pixmap("lock" if ext == ".pdf" else "file-text", theme.SUB, isz)
+        p.drawPixmap(int(w / 2 - isz / 2), int(h / 2 - isz * 0.9 if w > 60 else h / 2 - isz / 2), pm)
         p.setPen(QColor(theme.SUB))
         f = QFont()
         f.setPixelSize(11)
         f.setBold(True)
         p.setFont(f)
-        p.drawText(QRectF(0, h / 2 + 12, w, 20), Qt.AlignCenter,
-                   "Locked" if ext == ".pdf" else kind)
+        if w > 60:
+            p.drawText(QRectF(0, h / 2 + 12, w, 20), Qt.AlignCenter, "Locked" if ext == ".pdf" else kind)
     p.end()
     return tile
 
@@ -176,6 +178,52 @@ class Segmented(QFrame):
             b.setObjectName("Seg")
             b.setCheckable(True)
             b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(lambda _=False, v=v: self.changed.emit(v))
+            self.group.addButton(b)
+            lay.addWidget(b)
+            self._buttons[v] = b
+        self.set_value(value or options[0][0])
+
+    def value(self) -> str:
+        for v, b in self._buttons.items():
+            if b.isChecked():
+                return v
+        return ""
+
+    def set_value(self, v: str):
+        if v in self._buttons:
+            self._buttons[v].setChecked(True)
+
+
+# ------------------------------------------------------------------ choice list
+
+class ChoiceList(QFrame):
+    """Vertical list of options with a short explanation each (for choices that need words)."""
+    changed = Signal(str)
+
+    def __init__(self, options: list[tuple[str, str, str]], value: str | None = None, parent=None):
+        """options: [(value, title, explanation)]"""
+        super().__init__(parent)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
+        self.group = QButtonGroup(self)
+        self._buttons = {}
+        for v, title, expl in options:
+            b = QPushButton()
+            b.setObjectName("Choice")
+            b.setCheckable(True)
+            b.setCursor(Qt.PointingHandCursor)
+            bl = QVBoxLayout(b)
+            bl.setContentsMargins(14, 8, 12, 8)
+            bl.setSpacing(1)
+            t = QLabel(title)
+            t.setStyleSheet("font-weight: 600;")
+            d = QLabel(expl)
+            d.setObjectName("Desc")
+            for w in (t, d):
+                w.setAttribute(Qt.WA_TransparentForMouseEvents)
+                bl.addWidget(w)
             b.clicked.connect(lambda _=False, v=v: self.changed.emit(v))
             self.group.addButton(b)
             lay.addWidget(b)
@@ -255,27 +303,70 @@ class DropZone(QFrame):
 
 # ------------------------------------------------------------------ tool card
 
+CATEGORY_COLORS = {"Convert": "#6FA8FF", "Organize": "#5ED3A0", "Edit & sign": "#C792EA",
+                   "Watermark": "#4DD0E1", "Security": "#F2C14E", "OCR": "#F07A72"}
+
+
+class ElidedLabel(QLabel):
+    """A one-line label that shortens itself with … instead of being cut off."""
+
+    def __init__(self, text="", name=None):
+        super().__init__()
+        self._full = text
+        if name:
+            self.setObjectName(name)
+        self.setMinimumWidth(10)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.setToolTip(text)
+
+    def setText(self, text):
+        self._full = text
+        self.setToolTip(text)
+        self._apply()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._apply()
+
+    def _apply(self):
+        QLabel.setText(self, self.fontMetrics().elidedText(self._full, Qt.ElideRight, max(10, self.width())))
+
+
+def icon_tile(icon_name: str, color: str, size: int = 40, icon_size: int = 20) -> QLabel:
+    tile = QLabel()
+    tile.setFixedSize(size, size)
+    tile.setAlignment(Qt.AlignCenter)
+    tile.setPixmap(icons.pixmap(icon_name, color, icon_size, 2.0))
+    c = QColor(color)
+    tile.setStyleSheet(f"background: rgba({c.red()},{c.green()},{c.blue()},0.13); border-radius: {size // 4}px;")
+    return tile
+
+
 class ToolCard(QPushButton):
-    def __init__(self, icon_name: str, title: str, desc: str, parent=None):
+    def __init__(self, icon_name: str, title: str, desc: str, category: str = "", parent=None):
         super().__init__(parent)
         self.setObjectName("Card")
         self.setCursor(Qt.PointingHandCursor)
-        self.setFixedHeight(64)
+        self.setFixedHeight(76)
+        self.setMinimumWidth(220)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.setAccessibleName(f"{title}: {desc}")
+        self.setToolTip(desc)
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(16, 0, 12, 0)
+        lay.setContentsMargins(16, 0, 14, 0)
         lay.setSpacing(14)
-        ic = QLabel()
-        ic.setPixmap(icons.pixmap(icon_name, "#C3C8D0", 20))
+        ic = icon_tile(icon_name, CATEGORY_COLORS.get(category, theme.ACCENT_TEXT))
         lay.addWidget(ic)
         col = QVBoxLayout()
-        col.setSpacing(1)
-        col.setAlignment(Qt.AlignVCenter)
-        t = label(title)
-        t.setStyleSheet("font-size: 13px; font-weight: 600;")
-        d = label(desc, "Muted")
+        col.setSpacing(3)
+        col.setContentsMargins(0, 0, 0, 0)
+        t = ElidedLabel(title)
+        t.setStyleSheet("font-size: 14px; font-weight: 600;")
+        d = ElidedLabel(desc, "Desc")
+        col.addStretch(1)
         col.addWidget(t)
         col.addWidget(d)
+        col.addStretch(1)
         lay.addLayout(col, 1)
         for w in (ic, t, d):
             w.setAttribute(Qt.WA_TransparentForMouseEvents)
@@ -300,7 +391,7 @@ class FileGrid(QListWidget):
         self.setDefaultDropAction(Qt.MoveAction)
         self.setAcceptDrops(True)
         self.setSelectionMode(QListWidget.ExtendedSelection)
-        self.setWordWrap(True)
+        self.setWordWrap(False)
         self.setTextElideMode(Qt.ElideMiddle)
         self.setUniformItemSizes(True)
         self.setSpacing(4)

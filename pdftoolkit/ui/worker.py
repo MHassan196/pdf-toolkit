@@ -38,8 +38,11 @@ class Job(QRunnable):
         except Cancelled:
             self.signals.failed.emit("")
         except Exception as e:  # noqa: BLE001 - shown to the user
-            log.error("Job failed:\n%s", traceback.format_exc())
             name = type(e).__name__
+            if name == "PdfError":      # a problem the user can fix (wrong password...): no stack trace
+                log.info("Job stopped: %s", e)
+            else:
+                log.error("Job failed:\n%s", traceback.format_exc())
             friendly = str(e) if name in ("PdfError",) or str(e) else name
             self.signals.failed.emit(friendly)
         else:

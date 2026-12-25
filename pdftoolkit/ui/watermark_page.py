@@ -57,6 +57,7 @@ def _slider(lo, hi, val):
 
 class WatermarkPage(QWidget):
     finished = Signal(object, list, float)
+    back = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -75,12 +76,14 @@ class WatermarkPage(QWidget):
         root.setSpacing(0)
         left = QWidget()
         lv = QVBoxLayout(left)
-        lv.setContentsMargins(32, 28, 32, 28)
-        lv.setSpacing(18)
+        lv.setContentsMargins(28, 16, 28, 24)
+        lv.setSpacing(14)
+        back = button("All tools", "Back", "back", theme.SUB)
+        back.clicked.connect(self.back.emit)
+        lv.addWidget(back, 0, Qt.AlignLeft)
         head = QHBoxLayout()
         titles = QVBoxLayout()
         titles.setSpacing(4)
-        titles.addWidget(label("Watermark", "Eyebrow"))
         self.title = label("Add or remove a watermark", "H1")
         titles.addWidget(self.title)
         head.addLayout(titles)

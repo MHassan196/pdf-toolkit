@@ -1,19 +1,19 @@
 """Dark theme colours and the app-wide Qt style sheet."""
 from PySide6.QtGui import QColor, QPalette
 
-BG = "#0F1115"
-SIDEBAR = "#13161B"
+BG = "#0E1014"
+SIDEBAR = "#12151A"
 SURFACE = "#171A20"
 RAISED = "#1E2229"
-SELECTED = "#262A31"
-BORDER = "#22262D"
-BORDER_STRONG = "#2A2F37"
+SELECTED = "#272C34"
+BORDER = "#242931"
+BORDER_STRONG = "#2E343D"
 TEXT = "#E8EAEE"
 TEXT_SOFT = "#D5D9DF"
 SUB = "#A3AAB5"
 MUTED = "#8A919D"
-ACCENT = "#D13B34"
-ACCENT_HOVER = "#B8322C"
+ACCENT = "#E5484D"
+ACCENT_HOVER = "#CC3B40"
 ACCENT_TEXT = "#F07A72"
 SUCCESS = "#4CC88A"
 CANVAS = "#0B0D10"
@@ -63,9 +63,29 @@ QPushButton#Seg {{ border: 0; border-radius: 6px; min-height: 30px; padding: 0 1
 QPushButton#Seg:checked {{ background: {SELECTED}; color: #F2F3F5; }}
 QPushButton#Tool {{ border: 0; border-radius: 7px; min-height: 34px; min-width: 34px; padding: 0 9px; color: {SUB}; }}
 QPushButton#Tool:checked {{ background: {SELECTED}; color: #F2F3F5; }}
-QPushButton#Card {{ background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 10px; text-align: left;
-  padding: 0; }}
-QPushButton#Card:hover {{ border-color: #3A404A; background: #1A1E24; }}
+QPushButton#Card {{ background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 12px; text-align: left;
+  padding: 0; min-height: 76px; max-height: 76px; }}
+QPushButton#Card:hover {{ border-color: #3D444F; background: #1B1F26; }}
+QWidget#TopBar {{ background: {SIDEBAR}; border-bottom: 1px solid {BORDER}; }}
+QPushButton#TopNav {{ border: 0; border-radius: 8px; padding: 0 12px; min-height: 34px; color: {SUB}; }}
+QPushButton#TopNav:hover {{ background: {RAISED}; color: {TEXT}; }}
+QPushButton#TopNav:checked {{ background: {RAISED}; color: {TEXT}; }}
+QPushButton#Back {{ border: 0; border-radius: 8px; padding: 0 10px 0 6px; min-height: 30px; color: {SUB};
+  font-size: 12px; }}
+QPushButton#Back:hover {{ background: {RAISED}; color: {TEXT}; }}
+QPushButton#Row {{ border: 0; border-radius: 10px; text-align: left; padding: 0; min-height: 56px; max-height: 56px; }}
+QPushButton#Row:hover {{ background: {RAISED}; }}
+QPushButton#Row:checked {{ background: {SELECTED}; }}
+QPushButton#Choice {{ border: 1px solid {BORDER}; border-radius: 10px; padding: 0; min-height: 52px;
+  background: {SURFACE}; text-align: left; }}
+QPushButton#Choice:hover {{ border-color: #3D444F; }}
+QPushButton#Choice:checked {{ border: 1px solid {ACCENT}; background: #231A1C; }}
+QLabel#SectionTitle {{ color: {SUB}; font-size: 12px; font-weight: 600; letter-spacing: 0.5px; }}
+QLabel#Desc {{ color: {MUTED}; font-size: 12px; }}
+QLabel#Pill {{ background: {RAISED}; color: {SUB}; border-radius: 10px; padding: 2px 9px; font-size: 11px; }}
+QListWidget#PageGrid {{ background: {CANVAS}; border: 1px solid {BORDER}; border-radius: 12px; padding: 8px; }}
+QListWidget#FileList {{ background: transparent; border: 0; }}
+QFrame#FileBar {{ background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 12px; }}
 QFrame#SegFrame {{ background: {BG}; border: 1px solid {BORDER}; border-radius: 9px; }}
 QFrame#DropZone {{ border: 1px dashed #343A44; border-radius: 12px; background: transparent; }}
 QFrame#DropZone[hover="true"] {{ border-color: {ACCENT_TEXT}; background: #1A1416; }}

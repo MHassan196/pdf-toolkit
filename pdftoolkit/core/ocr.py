@@ -65,33 +65,73 @@ def _score(words) -> int:
     return sum(1 for w in words if len(w[4]) >= 3 and sum(c.isalpha() for c in w[4]) >= 2)
 
 
-def _ocr(page, lang, dpi, tdir):
-    """OCR the page as it is displayed (rotation included). Returns (words, text) in displayed coordinates."""
+def ocr_textpage(page, lang, dpi=450, tdir=None, erase_lines=True):
+    """OCR the page as displayed (rotation included).
+    Returns (helper_doc, helper_page, textpage); keep helper_doc open while using the textpage."""
+    tdir = tdir or tessdata_dir()
     # oversized pages (e.g. made from photos at 1 px = 1 pt) would give a huge image Tesseract can't read:
-    # keep the long side at most ~4000 px (A4 at 340 dpi), and never below 100 dpi-equivalent for small pages
+    # keep the long side at most ~5500 px (A4 at 470 dpi)
     longest = max(page.rect.width, page.rect.height) / 72
-    dpi = max(min(dpi, int(4000 / longest)), 60)
+    dpi = max(min(dpi, int(5500 / longest)), 60)
     pix = page.get_pixmap(dpi=dpi)  # honours page rotation
     tmp = pymupdf.open()
     tp_page = tmp.new_page(width=page.rect.width, height=page.rect.height)
     tp_page.insert_image(tp_page.rect, pixmap=pix)
+    if erase_lines:
+        # table borders touching letters make Tesseract misread whole rows: paint them out first
+        from .layout import find_tables, merge_segs, raster_segments
+        found = merge_segs(raster_segments(tp_page, 200))
+        # only real lines: table grids and long thin rules, never the stems of big letters
+        _, loose = find_tables(found, [])
+        loose_ids = {id(s) for s in loose}
+        segs = [s for s in found if s.width <= 2.5 and (id(s) not in loose_ids or
+                                                        (s.o == "h" and s.b - s.a >= 60))]
+        if segs:
+            sh = tp_page.new_shape()
+            for s in segs:
+                if s.o == "h":
+                    sh.draw_line((s.a - 1, s.pos), (s.b + 1, s.pos))
+                else:
+                    sh.draw_line((s.pos, s.a - 1), (s.pos, s.b + 1))
+                sh.finish(color=(1, 1, 1), width=max(s.width, 0.6) + 1.0)
+            sh.commit()
+            pix = tp_page.get_pixmap(dpi=dpi)
+            tmp.close()
+            tmp = pymupdf.open()
+            tp_page = tmp.new_page(width=page.rect.width, height=page.rect.height)
+            tp_page.insert_image(tp_page.rect, pixmap=pix)
     tp = tp_page.get_textpage_ocr(language=lang, dpi=dpi, full=True, tessdata=str(tdir))
+    return tmp, tp_page, tp
+
+
+def _ocr(page, lang, dpi, tdir, erase=True):
+    """OCR the page as it is displayed. Returns (words, text) in displayed coordinates."""
+    tmp, tp_page, tp = ocr_textpage(page, lang, dpi, tdir, erase)
     words = tp_page.get_text("words", textpage=tp)
     text = tp_page.get_text("text", textpage=tp)
     tmp.close()
     return words, text
 
 
+def check_languages(langs: list[str]) -> str:
+    tdir = tessdata_dir()
+    langs = langs or ["eng"]
+    missing = [l for l in langs if not (tdir / f"{l}.traineddata").exists()]
+    if missing:
+        raise PdfError("Language data missing: " + ", ".join(LANG_NAMES.get(m, m) for m in missing))
+    return "+".join(langs)
+
+
 def _straighten(page, lang, tdir) -> int:
     """If a page reads badly, try the other three orientations and keep the best. Returns degrees turned."""
-    base = _score(_ocr(page, lang, 120, tdir)[0])
+    base = _score(_ocr(page, lang, 120, tdir, False)[0])
     if base >= 15:
         return 0
     start = page.rotation
     best, best_turn = base, 0
     for turn in (90, 180, 270):
         page.set_rotation((start + turn) % 360)
-        s = _score(_ocr(page, lang, 120, tdir)[0])
+        s = _score(_ocr(page, lang, 120, tdir, False)[0])
         if s > best * 1.5 + 3:
             best, best_turn = s, turn
     page.set_rotation((start + best_turn) % 360)
@@ -129,7 +169,7 @@ def _add_text_layer(page, words, font):
 
 
 def run_ocr(files: list[str], out_dir_for, langs: list[str], output: str, fix_rotation: bool = True,
-            dpi: int = 300, skip_text_pages: bool = True, progress=None) -> list[tuple[str, str]]:
+            dpi: int = 450, skip_text_pages: bool = True, progress=None) -> list[tuple[str, str]]:
     """output: 'pdf' (searchable PDF), 'docx' or 'txt'. Returns [(path, note)]."""
     tdir = tessdata_dir()
     langs = langs or ["eng"]
@@ -138,6 +178,18 @@ def run_ocr(files: list[str], out_dir_for, langs: list[str], output: str, fix_ro
         raise PdfError("Language data missing: " + ", ".join(LANG_NAMES.get(m, m) for m in missing))
     lang = "+".join(langs)
     font = pymupdf.Font(fontfile=str(WINDOWS_FONT)) if WINDOWS_FONT.exists() else pymupdf.Font("helv")
+
+    if output == "docx":
+        # Word output uses the layout engine, so tables, columns and positions are kept
+        from .convert import pdf_to_word
+        outs = []
+        for i, f in enumerate(files):
+            def sub(p, msg="", i=i):
+                report(progress, (i + p / 100) * 100 / len(files), msg)
+            outs.append(pdf_to_word(f, str(Path(out_dir_for(f)) / f"{Path(f).stem}_ocr.docx"), sub,
+                                    langs=langs, force_ocr="missing" if skip_text_pages else True,
+                                    fix_rotation=fix_rotation))
+        return outs
 
     docs = [(f, open_pdf(f)) for f in files]
     total = sum(d.page_count for _, d in docs) or 1
@@ -171,17 +223,6 @@ def run_ocr(files: list[str], out_dir_for, langs: list[str], output: str, fix_ro
         if output == "pdf":
             doc.subset_fonts()
             outs.append((save(doc, str(folder / f"{stem}_ocr.pdf"), garbage=4), note))
-        elif output == "docx":
-            from docx import Document
-            d = Document()
-            for i, t in enumerate(texts):
-                for para in [p.strip() for p in t.split("\n\n") if p.strip()]:
-                    d.add_paragraph(" ".join(para.split("\n")))
-                if i < len(texts) - 1:
-                    d.add_page_break()
-            target = unique_path(folder / f"{stem}_ocr.docx")
-            d.save(target)
-            outs.append((target, note))
         else:
             target = unique_path(folder / f"{stem}_ocr.txt")
             Path(target).write_text("\n\n\f".join(texts), encoding="utf-8")

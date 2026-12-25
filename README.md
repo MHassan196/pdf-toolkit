@@ -40,4 +40,4 @@ powershell -ExecutionPolicy Bypass -File build\build.ps1
 
 GNU AGPL v3 (see `LICENSE`), because the app is built on PyMuPDF. If you share the app, you must also offer its source code, for example by keeping this repository public.
 
-It uses these libraries: PySide6 (LGPL), PyMuPDF with Tesseract OCR (AGPL / Apache-2.0), pdf2docx (AGPL), python-docx (MIT), Pillow (MIT-CMU), and LibreOffice (MPL, optional, not bundled).
+It uses these libraries: PySide6 (LGPL), PyMuPDF with Tesseract OCR (AGPL / Apache-2.0), python-docx (MIT), Pillow (MIT-CMU), and LibreOffice (MPL, optional, not bundled).

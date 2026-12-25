@@ -10,6 +10,8 @@ from ..core import IMAGE_EXT, OFFICE_EXT, PDF_EXT, convert, ocr, pdfops
 from ..paths import find_soffice
 
 CATEGORIES = ["Convert", "Organize", "Edit & sign", "Watermark", "Security", "OCR"]
+CATEGORY_TITLES = {"Convert": "Convert", "Organize": "Organize", "Edit & sign": "Edit & sign",
+                   "Watermark": "Watermark", "Security": "Protect", "OCR": "Recognise text"}
 
 
 @dataclass
@@ -18,7 +20,7 @@ class Option:
     label: str
     kind: str = "text"          # text | password | choice | toggle | int | langs
     default: object = None
-    choices: list[tuple[str, str]] = field(default_factory=list)   # (value, label)
+    choices: list[tuple] = field(default_factory=list)   # (value, label) or (value, label, explanation)
     help: str = ""
     visible_if: tuple[str, str] | None = None
     minimum: int = 0
@@ -50,6 +52,8 @@ class Tool:
     footer: str = ""
     page: str = "generic"       # generic | editor | watermark
     hint: str = ""
+    pages: str = "view"         # how the page preview behaves: view | select | split | organize | none
+    cards: bool = False         # show the files as reorderable cards (merge, images) instead of a page preview
 
 
 def _each(files, fn, progress):
@@ -69,9 +73,16 @@ def _out(ctx, f, suffix, ext):
 
 
 # ------------------------------------------------------------------ run functions
+# opts may carry choices made in the page preview:
+#   _pages: {file: [0-based pages] or None for all}   _order: [(page, extra rotation)]
+
+def _pages(o, f):
+    return (o.get("_pages") or {}).get(f)
+
 
 def run_pdf2word(files, o, ctx, progress):
-    return _each(files, lambda f, p: [convert.pdf_to_word(f, _out(ctx, f, "", ".docx"), p)], progress)
+    return _each(files, lambda f, p: [convert.pdf_to_word(f, _out(ctx, f, "", ".docx"), p, pages=_pages(o, f) or "",
+                                                          langs=o.get("langs"))], progress)
 
 
 def run_word2pdf(files, o, ctx, progress):
@@ -81,7 +92,9 @@ def run_word2pdf(files, o, ctx, progress):
 
 def run_pdf2img(files, o, ctx, progress):
     def one(f, p):
-        imgs = pdfops.pdf_to_images(f, ctx.out_dir_for(f), o["format"], int(o["dpi"]), p)
+        imgs = pdfops.pdf_to_images(f, ctx.out_dir_for(f), o["format"], int(o["dpi"]), p, pages=_pages(o, f))
+        if len(imgs) == 1:
+            return [(imgs[0], "1 image")]
         return [(str(Path(imgs[0]).parent), f"{len(imgs)} images")] if imgs else []
     return _each(files, one, progress)
 
@@ -93,14 +106,16 @@ def run_img2pdf(files, o, ctx, progress):
 
 def run_merge(files, o, ctx, progress):
     out = str(Path(ctx.out_dir_for(files[0])) / ctx.output_name)
-    path = pdfops.merge(files, out, o["bookmarks"], progress)
-    return [(path, f"{len(files)} files")]
+    path = pdfops.merge(files, out, o["bookmarks"], progress, pages=o.get("_pages"))
+    n = pdfops.page_count(path)
+    return [(path, f"{len(files)} files · {n} pages")]
 
 
 def run_split(files, o, ctx, progress):
     f = files[0]
-    outs = pdfops.split(f, ctx.out_dir_for(f), o["mode"], o.get("ranges", ""), o.get("chunk", 1), progress)
-    return [(p, "") for p in outs]
+    outs = pdfops.split(f, ctx.out_dir_for(f), o["mode"], o.get("ranges", ""), o.get("chunk", 1), progress,
+                        selected=_pages(o, f), separate=o.get("separate", False))
+    return [(p, f"{pdfops.page_count(p)} page{'s' if pdfops.page_count(p) != 1 else ''}") for p in outs]
 
 
 def run_compress(files, o, ctx, progress):
@@ -116,9 +131,8 @@ def run_compress(files, o, ctx, progress):
 
 def run_organize(files, o, ctx, progress):
     f = files[0]
-    angle = int(o["angle"])
-    return [(pdfops.organize(f, _out(ctx, f, "_organized", ".pdf"), o["rotate_pages"], angle,
-                             o["delete_pages"], progress), "")]
+    order = o.get("_order") or []
+    return [(pdfops.rearrange(f, _out(ctx, f, "_organized", ".pdf"), order, progress), f"{len(order)} pages")]
 
 
 def run_protect(files, o, ctx, progress):
@@ -148,69 +162,56 @@ def run_ocr(files, o, ctx, progress):
 PDF = PDF_EXT
 PDF_IMG = PDF_EXT | IMAGE_EXT
 
+LANGS = Option("langs", "Text language (for scanned pages)", "langs", ["eng"])
+
 TOOLS: list[Tool] = [
-    Tool("pdf2word", "PDF to Word", "Editable .docx", "Convert", "file-text", PDF, run=run_pdf2word,
-         button="Convert to Word", done_title="{n} converted to Word",
-         footer="Complex layouts can shift a little in Word. Check tables and columns before you share the file."),
-    Tool("word2pdf", "Word to PDF", "DOCX, DOC, ODT", "Convert", "file-down", OFFICE_EXT, run=run_word2pdf,
-         button="Convert to PDF", done_title="{n} converted to PDF",
-         hint="Uses LibreOffice (free) to keep the layout."),
-    Tool("pdf2img", "PDF to Image", "JPG or PNG pages", "Convert", "image", PDF, run=run_pdf2img,
-         button="Convert to images", done_title="Images ready",
+    Tool("pdf2word", "PDF to Word", "Editable DOCX that keeps the layout", "Convert", "file-text", PDF,
+         run=run_pdf2word, button="Convert to Word", done_title="{n} converted to Word", pages="select",
+         options=[LANGS],
+         footer="Scanned pages are read with OCR automatically."),
+    Tool("word2pdf", "Word to PDF", "DOCX, DOC, ODT, RTF to PDF", "Convert", "file-down", OFFICE_EXT,
+         run=run_word2pdf, button="Convert to PDF", done_title="{n} converted to PDF", pages="none",
+         hint="Uses LibreOffice (free) to keep the layout exactly."),
+    Tool("pdf2img", "PDF to Image", "Save pages as JPG or PNG", "Convert", "image", PDF, run=run_pdf2img,
+         button="Convert to images", done_title="Images ready", pages="select",
          options=[Option("format", "Image type", "choice", "png", [("png", "PNG"), ("jpg", "JPG")]),
-                  Option("dpi", "Quality", "choice", "150", [("96", "Screen"), ("150", "Standard"), ("300", "High")])]),
-    Tool("img2pdf", "Image to PDF", "Photos and scans", "Convert", "images", IMAGE_EXT, ordered=True,
-         single_output="Images.pdf", run=run_img2pdf, button="Create PDF", done_title="PDF created",
+                  Option("dpi", "Quality", "choice", "150", [("96", "Screen"), ("150", "Standard"), ("300", "Print")])]),
+    Tool("img2pdf", "Image to PDF", "Turn photos and scans into a PDF", "Convert", "images", IMAGE_EXT,
+         ordered=True, cards=True, single_output="Images.pdf", run=run_img2pdf, button="Create PDF",
+         done_title="PDF created",
          options=[Option("size", "Page size", "choice", "fit", [("fit", "Fit image"), ("a4", "A4"), ("letter", "Letter")]),
-                  Option("margin", "Margin", "choice", "none", [("none", "None"), ("small", "Small"), ("large", "Large")])]),
-    Tool("merge", "Merge PDF", "Combine into one", "Organize", "layers", PDF_IMG, ordered=True,
-         single_output="Merged_document.pdf", run=run_merge, button="Merge {n} files", done_title="Files merged",
-         options=[Option("bookmarks", "Bookmark each file", "toggle", True)],
-         hint="Drag the cards to set the order. Files are joined left to right, top to bottom."),
-    Tool("split", "Split PDF", "By range or page", "Organize", "scissors", PDF, multi=False, run=run_split,
-         button="Split PDF", done_title="PDF split into {n}",
-         options=[Option("mode", "Split", "choice", "every", [("every", "Every page"), ("ranges", "By ranges"),
-                                                              ("chunks", "Every N pages")]),
+                  Option("margin", "Margin", "choice", "none", [("none", "None"), ("small", "Small"), ("large", "Large")])],
+         hint="Drag the pictures to set the page order."),
+    Tool("merge", "Merge PDF", "Combine files and pick their pages", "Organize", "layers", PDF_IMG, ordered=True,
+         cards=True, single_output="Merged.pdf", run=run_merge, button="Merge {n} files", done_title="Files merged",
+         options=[Option("bookmarks", "Add a bookmark for each file", "toggle", True)],
+         hint="Drag files to set the order. Double-click a file (or use Choose pages) to pick its pages."),
+    Tool("split", "Split PDF", "Separate pages or extract a range", "Organize", "scissors", PDF, multi=False,
+         run=run_split, button="Split PDF", done_title="Split into {n}", pages="split",
+         options=[Option("mode", "How to split", "choice", "ranges",
+                         [("ranges", "Custom ranges", "Choose where each new file starts"),
+                          ("select", "Extract pages", "Pick the pages you want to pull out"),
+                          ("every", "Every page", "One file for each page"),
+                          ("chunks", "Fixed size", "A new file every few pages")]),
                   Option("ranges", "Page ranges", "text", "", visible_if=("mode", "ranges"),
-                         placeholder="e.g. 1-3, 4-8, 9-", help="Each range becomes its own file."),
+                         placeholder="e.g. 1-3, 4-8, 9-",
+                         help="Or click a page in the preview to start a new file there."),
+                  Option("separate", "Save each selected page as its own file", "toggle", False,
+                         visible_if=("mode", "select")),
                   Option("chunk", "Pages per file", "int", 2, visible_if=("mode", "chunks"), minimum=1)]),
-    Tool("compress", "Compress PDF", "Smaller file size", "Organize", "compress", PDF, run=run_compress,
+    Tool("organize", "Organize pages", "Reorder, rotate and delete pages", "Organize", "rotate", PDF, multi=False,
+         run=run_organize, button="Save changes", done_title="Pages updated", pages="organize",
+         hint="Drag pages to reorder. Select pages, then rotate or remove them. Nothing changes until you save."),
+    Tool("compress", "Compress PDF", "Make files smaller to share", "Organize", "compress", PDF, run=run_compress,
          button="Compress", done_title="{n} compressed",
          options=[Option("level", "Compression", "choice", "balanced",
                          [("light", "Light"), ("balanced", "Balanced"), ("strong", "Strong")],
                          help="Strong makes the smallest files but pictures lose some sharpness.")]),
-    Tool("organize", "Organize pages", "Rotate or delete pages", "Organize", "rotate", PDF, multi=False,
-         run=run_organize, button="Apply changes", done_title="Pages updated",
-         options=[Option("angle", "Rotate", "choice", "0", [("0", "No"), ("90", "90° right"), ("180", "180°"),
-                                                            ("270", "90° left")]),
-                  Option("rotate_pages", "Pages to rotate", "text", "all", placeholder="all, or e.g. 1, 3-5"),
-                  Option("delete_pages", "Pages to delete", "text", "", placeholder="e.g. 2, 7-9 (leave empty to keep all)")],
-         hint="For page-by-page changes, use Edit PDF."),
-    Tool("edit", "Edit PDF", "Text, images, shapes", "Edit & sign", "edit", PDF, multi=False, page="editor"),
-    Tool("sign", "Sign PDF", "Draw or type a signature", "Edit & sign", "sign", PDF, multi=False, page="editor"),
-    Tool("wm_add", "Add watermark", "Text or logo", "Watermark", "drop", PDF, multi=False, page="watermark"),
-    Tool("wm_remove", "Remove watermark", "Text or logo layers", "Watermark", "drop-off", PDF, multi=False,
-         page="watermark"),
-    Tool("ocr", "OCR", "Make scans searchable", "OCR", "scan", PDF_IMG, run=run_ocr, button="Start OCR",
-         done_title="Text recognised in {n}",
-         options=[Option("langs", "Document languages", "langs", ["eng"]),
-                  Option("output", "Save as", "choice", "pdf", [("pdf", "Searchable PDF"), ("docx", "Word"),
-                                                                ("txt", "Text")]),
-                  Option("fix_rotation", "Fix sideways pages", "toggle", True)],
-         footer="OCR works best on clear scans. Check names and numbers before relying on them."),
-    Tool("protect", "Protect PDF", "Add a password", "Security", "lock", PDF, run=run_protect,
-         button="Protect", done_title="{n} protected",
-         options=[Option("password", "Password", "password", ""),
-                  Option("confirm", "Repeat password", "password", ""),
-                  Option("print", "Allow printing", "toggle", True),
-                  Option("copy", "Allow copying text", "toggle", False)],
-         footer="Keep the password safe: there is no way to recover it."),
-    Tool("unlock", "Unlock PDF", "Remove a password", "Security", "unlock", PDF, run=run_unlock,
-         button="Unlock", done_title="{n} unlocked",
-         options=[Option("password", "Password", "password", "",
-                         help="Leave empty if the file opens without one but blocks printing or copying.")],
-         hint="Only unlock files you own or have permission to change."),
-    Tool("numbers", "Page numbers", "Headers and footers", "Edit & sign", "hash", PDF, run=run_numbers,
+    Tool("edit", "Edit PDF", "Change text, add images and shapes", "Edit & sign", "edit", PDF, multi=False,
+         page="editor"),
+    Tool("sign", "Sign PDF", "Draw, type or upload a signature", "Edit & sign", "sign", PDF, multi=False,
+         page="editor"),
+    Tool("numbers", "Page numbers", "Number every page", "Edit & sign", "hash", PDF, run=run_numbers,
          button="Add page numbers", done_title="Page numbers added",
          options=[Option("position", "Position", "choice", "bottom-center",
                          [("bottom-center", "Bottom centre"), ("bottom-right", "Bottom right"),
@@ -219,6 +220,29 @@ TOOLS: list[Tool] = [
                                                            ("page_n_of", "Page 1 of 9"), ("n_slash", "1 / 9")]),
                   Option("start", "First number", "int", 1, minimum=0),
                   Option("size", "Font size", "int", 10, minimum=6, maximum=36)]),
+    Tool("wm_add", "Add watermark", "Stamp text or a logo", "Watermark", "drop", PDF, multi=False,
+         page="watermark"),
+    Tool("wm_remove", "Remove watermark", "Take off watermark layers", "Watermark", "drop-off", PDF, multi=False,
+         page="watermark"),
+    Tool("ocr", "OCR", "Make scans searchable and copyable", "OCR", "scan", PDF_IMG, run=run_ocr,
+         button="Start OCR", done_title="Text recognised in {n}",
+         options=[Option("langs", "Document languages", "langs", ["eng"]),
+                  Option("output", "Save as", "choice", "pdf", [("pdf", "Searchable PDF"), ("docx", "Word"),
+                                                                ("txt", "Text")]),
+                  Option("fix_rotation", "Fix sideways pages", "toggle", True)],
+         footer="OCR works best on clear scans. Check names and numbers before relying on them."),
+    Tool("protect", "Protect PDF", "Lock with a password", "Security", "lock", PDF, run=run_protect,
+         button="Protect", done_title="{n} protected",
+         options=[Option("password", "Password", "password", ""),
+                  Option("confirm", "Repeat password", "password", ""),
+                  Option("print", "Allow printing", "toggle", True),
+                  Option("copy", "Allow copying text", "toggle", False)],
+         footer="Keep the password safe: there is no way to recover it."),
+    Tool("unlock", "Unlock PDF", "Remove a password you know", "Security", "unlock", PDF, run=run_unlock,
+         button="Unlock", done_title="{n} unlocked",
+         options=[Option("password", "Password", "password", "",
+                         help="Leave empty if the file opens without one but blocks printing or copying.")],
+         hint="Only unlock files you own or have permission to change."),
 ]
 
 BY_KEY = {t.key: t for t in TOOLS}

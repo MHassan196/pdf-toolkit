@@ -155,7 +155,7 @@ class SettingsPage(QWidget):
         v.addWidget(label("About", "H2"))
         v.addWidget(label(f"{APP_NAME} {VERSION}. Free and open source. Works offline: your files never leave "
                           "this computer.", "Sub", wrap=True))
-        v.addWidget(label("Built with PySide6 (Qt), PyMuPDF (with Tesseract OCR), pdf2docx and LibreOffice. "
+        v.addWidget(label("Built with PySide6 (Qt), PyMuPDF (with Tesseract OCR), python-docx and LibreOffice. "
                           "Licensed under the GNU AGPL v3.", "Note", wrap=True))
         logs = button("Open app data folder", icon="folder")
         logs.clicked.connect(lambda: open_path(str(data_dir())))

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 
@@ -15,7 +16,8 @@ _s = None
 def store() -> QSettings:
     global _s
     if _s is None:
-        _s = QSettings(APP_ORG, APP_NAME)
+        test_file = os.environ.get("PDFTOOLKIT_SETTINGS_FILE")   # tests keep their history out of the real app
+        _s = QSettings(test_file, QSettings.IniFormat) if test_file else QSettings(APP_ORG, APP_NAME)
     return _s
 
 

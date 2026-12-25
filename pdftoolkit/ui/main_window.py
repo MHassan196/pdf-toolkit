@@ -1,9 +1,10 @@
-"""Main window: sidebar navigation and the page stack."""
+"""Main window: a slim top bar (brand, tool search, Recent, Settings) over the page stack."""
 from __future__ import annotations
 
 from PySide6.QtCore import QSize, Qt
-from PySide6.QtWidgets import (QButtonGroup, QHBoxLayout, QMainWindow, QPushButton, QStackedWidget, QVBoxLayout,
-                               QWidget)
+from PySide6.QtGui import QAction, QKeySequence, QShortcut
+from PySide6.QtWidgets import (QButtonGroup, QHBoxLayout, QLineEdit, QMainWindow, QPushButton, QStackedWidget,
+                               QVBoxLayout, QWidget)
 
 from .. import APP_NAME, settings
 from . import icons, theme
@@ -15,133 +16,143 @@ from .tools import BY_KEY
 from .watermark_page import WatermarkPage
 from .widgets import label
 
-NAV = [  # label, icon, home category or page key
-    ("Home", "home", "All"),
-    ("Convert", "convert", "Convert"),
-    ("Organize", "organize", "Organize"),
-    ("Edit & sign", "edit", "Edit & sign"),
-    ("Watermark", "drop", "Watermark"),
-    ("Security", "shield", "Security"),
-    ("OCR", "scan", "ocr"),
-    ("Recent files", "clock", "recent"),
-]
-
 
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle(APP_NAME)
-        self.setMinimumSize(1100, 700)
-        self.resize(1280, 820)
+        self.setMinimumSize(1060, 660)
+        self.resize(1360, 860)
         central = QWidget()
         self.setCentralWidget(central)
-        h = QHBoxLayout(central)
-        h.setContentsMargins(0, 0, 0, 0)
-        h.setSpacing(0)
-        h.addWidget(self._sidebar())
+        v = QVBoxLayout(central)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(0)
+        v.addWidget(self._top_bar())
         self.stack = QStackedWidget()
-        h.addWidget(self.stack, 1)
+        v.addWidget(self.stack, 1)
 
         self.home = HomePage()
         self.home.open_tool.connect(self.open_tool)
-        self.home.see_all.clicked.connect(lambda: self._nav_to("recent"))
+        self.home.show_recent.connect(lambda: self.go("recent"))
         self.result = ResultPage()
         self.result.back_to_tool.connect(lambda k: self.open_tool(k, [], clear=True))
-        self.result.home.connect(lambda: self._nav_to("All"))
+        self.result.home.connect(lambda: self.go("home"))
         self.recent = RecentPage()
         self.settings_page = SettingsPage()
         self.editor = EditorPage()
-        self.editor.back.connect(lambda: self._nav_to("All"))
+        self.editor.back.connect(lambda: self.go("home"))
         self.editor.saved.connect(lambda p: settings.add_recent([p], "edit"))
         self.watermark = WatermarkPage()
         self.watermark.finished.connect(self.show_result)
+        self.watermark.back.connect(lambda: self.go("home"))
         for w in (self.home, self.result, self.recent, self.settings_page, self.editor, self.watermark):
             self.stack.addWidget(w)
         self.tool_pages: dict[str, ToolPage] = {}
-        self._nav_to("All")
+        self.go("home")
 
-    def _sidebar(self):
-        side = QWidget()
-        side.setObjectName("Sidebar")
-        side.setFixedWidth(220)
-        v = QVBoxLayout(side)
-        v.setContentsMargins(12, 22, 12, 16)
-        v.setSpacing(2)
-        brand = QHBoxLayout()
-        brand.setContentsMargins(12, 0, 0, 20)
-        brand.setSpacing(10)
+    def _top_bar(self):
+        bar = QWidget()
+        bar.setObjectName("TopBar")
+        bar.setFixedHeight(56)
+        h = QHBoxLayout(bar)
+        h.setContentsMargins(20, 0, 16, 0)
+        h.setSpacing(8)
+        brand = QPushButton()
+        brand.setObjectName("Ghost")
+        brand.setCursor(Qt.PointingHandCursor)
+        brand.setToolTip("All tools")
+        bl = QHBoxLayout(brand)
+        bl.setContentsMargins(4, 0, 8, 0)
+        bl.setSpacing(10)
         logo = label()
-        logo.setFixedSize(22, 22)
-        logo.setPixmap(icons.pixmap("file", "white", 14, 2.4))
+        logo.setFixedSize(26, 26)
+        logo.setPixmap(icons.pixmap("file", "white", 15, 2.4))
         logo.setAlignment(Qt.AlignCenter)
-        logo.setStyleSheet(f"background: {theme.ACCENT}; border-radius: 6px;")
-        brand.addWidget(logo)
-        brand.addWidget(label(APP_NAME, "Brand"))
-        brand.addStretch(1)
-        v.addLayout(brand)
-        self.nav_group = QButtonGroup(self)
-        self.nav_buttons = {}
-        for text, ic, target in NAV:
-            b = self._nav_button(text, ic)
-            b.clicked.connect(lambda _=False, t=target: self._nav_to(t))
-            v.addWidget(b)
-            self.nav_buttons[target] = b
-        v.addStretch(1)
-        s = self._nav_button("Settings", "settings")
-        s.clicked.connect(lambda: self._nav_to("settings"))
-        self.nav_buttons["settings"] = s
-        v.addWidget(s)
-        note = label("●  Offline · free & open source", "Muted")
-        note.setStyleSheet(f"color: {theme.MUTED}; font-size: 11px; padding: 12px 12px 0 12px;")
-        v.addWidget(note)
-        return side
+        logo.setStyleSheet(f"background: {theme.ACCENT}; border-radius: 7px;")
+        name = label(APP_NAME, "Brand")
+        for w in (logo, name):
+            w.setAttribute(Qt.WA_TransparentForMouseEvents)
+            bl.addWidget(w)
+        brand.setMinimumWidth(170)
+        brand.clicked.connect(lambda: self.go("home"))
+        h.addWidget(brand)
+        h.addStretch(1)
 
-    def _nav_button(self, text, ic):
-        b = QPushButton(text.replace("&", "&&"))  # a single & would become a keyboard-shortcut underline
-        b.setObjectName("Nav")
-        b.setCheckable(True)
-        b.setIcon(icons.icon(ic, theme.SUB, 17, active=theme.ACCENT_TEXT))
-        b.setIconSize(QSize(17, 17))
-        b.setCursor(Qt.PointingHandCursor)
-        self.nav_group.addButton(b)
-        return b
+        self.search = QLineEdit()
+        self.search.setObjectName("Search")
+        self.search.setPlaceholderText("Search tools  (Ctrl+K)")
+        self.search.setFixedWidth(360)
+        self.search.addAction(QAction(icons.icon("search", theme.MUTED, 16), "", self.search),
+                              QLineEdit.LeadingPosition)
+        self.search.setClearButtonEnabled(True)
+        self.search.setAccessibleName("Search tools")
+        self.search.textChanged.connect(self._search)
+        self.search.returnPressed.connect(self._search_enter)
+        h.addWidget(self.search)
+        QShortcut(QKeySequence("Ctrl+K"), self, activated=lambda: (self.search.setFocus(), self.search.selectAll()))
+        h.addStretch(1)
+
+        self.nav_group = QButtonGroup(self)
+        self.nav = {}
+        for key, text, ic in (("home", "All tools", "home"), ("recent", "Recent", "clock"),
+                              ("settings", "Settings", "settings")):
+            b = QPushButton(text)
+            b.setObjectName("TopNav")
+            b.setCheckable(True)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setIcon(icons.icon(ic, theme.SUB, 16, active=theme.TEXT))
+            b.setIconSize(QSize(16, 16))
+            b.clicked.connect(lambda _=False, k=key: self.go(k))
+            self.nav_group.addButton(b)
+            self.nav[key] = b
+            h.addWidget(b)
+        return bar
 
     # ---------------------------------------------------------------- navigation
-
-    def _check_nav(self, key):
-        b = self.nav_buttons.get(key)
+    def _mark(self, key: str | None):
+        b = self.nav.get(key) if key else None
         if b:
             b.setChecked(True)
         else:
             self.nav_group.setExclusive(False)
-            for x in self.nav_buttons.values():
+            for x in self.nav.values():
                 x.setChecked(False)
             self.nav_group.setExclusive(True)
 
-    def _nav_to(self, target: str):
-        if target == "recent":
-            self.stack.setCurrentWidget(self.recent)
-        elif target == "settings":
-            self.stack.setCurrentWidget(self.settings_page)
-        elif target == "ocr":
-            self.open_tool("ocr", [])
+    def _leave_editor(self) -> bool:
+        return self.stack.currentWidget() is not self.editor or self.editor.confirm_close()
+
+    def go(self, key: str):
+        if not self._leave_editor():
             return
-        else:
-            self.home.set_category(target)
+        page = {"home": self.home, "recent": self.recent, "settings": self.settings_page}[key]
+        self.stack.setCurrentWidget(page)
+        self._mark(key)
+
+    def _search(self, text):
+        if self.stack.currentWidget() is not self.home and text:
+            if not self._leave_editor():
+                return
             self.stack.setCurrentWidget(self.home)
-        self._check_nav(target)
+            self._mark("home")
+        self.home.set_query(text)
+
+    def _search_enter(self):
+        key = self.home.first_match()
+        if key:
+            self.search.clear()
+            self.open_tool(key, [])
 
     def open_tool(self, key: str, files: list, clear: bool = False):
+        if not self._leave_editor() and key not in ("edit", "sign"):
+            return
         tool = BY_KEY[key]
-        nav_key = {"Convert": "Convert", "Organize": "Organize", "Edit & sign": "Edit & sign",
-                   "Watermark": "Watermark", "Security": "Security", "OCR": "ocr"}[tool.category]
         if tool.page == "editor":
             self.stack.setCurrentWidget(self.editor)
             if files:
                 self.editor.load(files[0])
             self.editor.set_tool("sign" if key == "sign" else "edit_text")
-            if not self.editor.doc and not files:
-                pass  # the editor shows its own drop zone
         elif tool.page == "watermark":
             self.stack.setCurrentWidget(self.watermark)
             self.watermark.set_mode("add" if key == "wm_add" else "remove")
@@ -152,6 +163,7 @@ class MainWindow(QMainWindow):
             if page is None:
                 page = ToolPage(tool)
                 page.finished.connect(self.show_result)
+                page.back.connect(lambda: self.go("home"))
                 self.tool_pages[key] = page
                 self.stack.addWidget(page)
             if clear:
@@ -159,12 +171,12 @@ class MainWindow(QMainWindow):
             if files:
                 page.add_files(files)
             self.stack.setCurrentWidget(page)
-        self._check_nav(nav_key)
+        self._mark(None)
 
     def show_result(self, tool, outs, seconds):
         self.result.show_result(tool, outs, seconds)
         self.stack.setCurrentWidget(self.result)
-        self._check_nav("ocr" if tool.category == "OCR" else tool.category)
+        self._mark(None)
 
     def closeEvent(self, e):
         if self.editor.confirm_close():

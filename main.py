@@ -55,7 +55,7 @@ def selftest(out_dir: str) -> int:
 
 
 def main():
-    multiprocessing.freeze_support()  # pdf2docx may use worker processes inside the .exe
+    multiprocessing.freeze_support()  # safe default for frozen apps
     if len(sys.argv) > 2 and sys.argv[1] == "--selftest":
         sys.exit(selftest(sys.argv[2]))
 

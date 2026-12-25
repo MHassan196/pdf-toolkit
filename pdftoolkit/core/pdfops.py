@@ -77,14 +77,21 @@ def page_count(path: str) -> int:
 
 # ---------------------------------------------------------------- merge / split
 
-def merge(files: list[str], out: str, bookmarks: bool = True, progress=None) -> str:
+def merge(files: list[str], out: str, bookmarks: bool = True, progress=None,
+          pages: dict[str, list[int]] | None = None) -> str:
+    """Join files in order. pages: optional {file: [0-based page numbers]} to take only some pages."""
     result = pymupdf.open()
     toc = []
     for i, f in enumerate(files):
         report(progress, i * 100 / len(files), f"Adding {Path(f).name}")
         src = open_pdf(f)
         start = result.page_count
-        result.insert_pdf(src)
+        chosen = (pages or {}).get(f)
+        if chosen:
+            for pno in chosen:
+                result.insert_pdf(src, from_page=pno, to_page=pno)
+        else:
+            result.insert_pdf(src)
         if bookmarks:
             toc.append([1, Path(f).stem, start + 1])
         src.close()
@@ -94,24 +101,37 @@ def merge(files: list[str], out: str, bookmarks: bool = True, progress=None) -> 
     return save(result, out)
 
 
-def split(file: str, out_dir: str, mode: str = "every", ranges: str = "", chunk: int = 1, progress=None) -> list[str]:
+def split_groups(n: int, mode: str = "every", ranges: str = "", chunk: int = 1,
+                 selected: list[int] | None = None, separate: bool = False) -> list[list[int]]:
+    """Which pages go into which output file (0-based)."""
+    if mode == "ranges":
+        return parse_pages(ranges, n)
+    if mode == "chunks":
+        chunk = max(1, int(chunk))
+        return [list(range(i, min(i + chunk, n))) for i in range(0, n, chunk)]
+    if mode == "select":
+        sel = sorted(set(selected or []))
+        if not sel:
+            raise PdfError("Select at least one page to extract.")
+        return [[p] for p in sel] if separate else [sel]
+    return [[i] for i in range(n)]
+
+
+def split(file: str, out_dir: str, mode: str = "every", ranges: str = "", chunk: int = 1, progress=None,
+          selected: list[int] | None = None, separate: bool = False) -> list[str]:
     doc = open_pdf(file)
     n = doc.page_count
     stem = Path(file).stem
-    if mode == "ranges":
-        groups = parse_pages(ranges, n)
-    elif mode == "chunks":
-        chunk = max(1, int(chunk))
-        groups = [list(range(i, min(i + chunk, n))) for i in range(0, n, chunk)]
-    else:
-        groups = [[i] for i in range(n)]
+    groups = split_groups(n, mode, ranges, chunk, selected, separate)
     outs = []
     for gi, g in enumerate(groups):
         report(progress, gi * 100 / len(groups), f"Writing part {gi + 1} of {len(groups)}")
         part = pymupdf.open()
         for pno in g:
             part.insert_pdf(doc, from_page=pno, to_page=pno)
-        label = f"p{g[0] + 1}" if len(g) == 1 else f"p{g[0] + 1}-{g[-1] + 1}"
+        contiguous = g == list(range(g[0], g[-1] + 1))
+        label = (f"p{g[0] + 1}" if len(g) == 1 else f"p{g[0] + 1}-{g[-1] + 1}" if contiguous
+                 else f"{len(g)}_pages")
         outs.append(save(part, str(Path(out_dir) / f"{stem}_{label}.pdf")))
         part.close()
     return outs
@@ -154,6 +174,23 @@ def organize(file: str, out: str, rotate_pages: str = "", angle: int = 0, delete
             raise PdfError("You can’t delete every page.")
         doc.delete_pages(dels)
     report(progress, 90, "Saving")
+    return save(doc, out)
+
+
+def rearrange(file: str, out: str, order: list[tuple[int, int]], progress=None) -> str:
+    """Build a new PDF from (0-based page, extra rotation) pairs: reorder, rotate and drop pages at once."""
+    if not order:
+        raise PdfError("You can’t remove every page.")
+    src = open_pdf(file)
+    doc = pymupdf.open()
+    for i, (pno, rot) in enumerate(order):
+        if i % 20 == 0:
+            report(progress, i * 90 / len(order), f"Page {i + 1} of {len(order)}")
+        doc.insert_pdf(src, from_page=pno, to_page=pno)
+        if rot:
+            page = doc[-1]
+            page.set_rotation((page.rotation + rot) % 360)
+    report(progress, 92, "Saving")
     return save(doc, out)
 
 
@@ -217,13 +254,23 @@ def page_numbers(file: str, out: str, position: str = "bottom-center", fmt: str 
 
 # ---------------------------------------------------------------- images
 
-def pdf_to_images(file: str, out_dir: str, fmt: str = "png", dpi: int = 150, progress=None) -> list[str]:
+def pdf_to_images(file: str, out_dir: str, fmt: str = "png", dpi: int = 150, progress=None,
+                  pages: list[int] | None = None) -> list[str]:
     doc = open_pdf(file)
+    numbers = pages if pages else list(range(doc.page_count))
+    if len(numbers) == 1:   # one page: no folder needed
+        page = doc[numbers[0]]
+        report(progress, 30, f"Page {numbers[0] + 1}")
+        pix = page.get_pixmap(dpi=dpi, alpha=False)
+        target = unique_path(Path(out_dir) / f"{Path(file).stem}_page{numbers[0] + 1}.{fmt}")
+        pix.save(str(target), **({"jpg_quality": 90} if fmt == "jpg" else {}))
+        return [str(target)]
     folder = Path(unique_path(Path(out_dir) / f"{Path(file).stem}_images"))
     folder.mkdir(parents=True, exist_ok=True)
     outs = []
-    for i, page in enumerate(doc):
-        report(progress, i * 100 / doc.page_count, f"Page {i + 1} of {doc.page_count}")
+    for n, i in enumerate(numbers):
+        page = doc[i]
+        report(progress, n * 100 / len(numbers), f"Page {i + 1} of {doc.page_count}")
         pix = page.get_pixmap(dpi=dpi, alpha=False)
         target = folder / f"page_{i + 1:03d}.{fmt}"
         if fmt == "jpg":
