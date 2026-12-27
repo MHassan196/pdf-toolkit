@@ -485,7 +485,7 @@ class WatermarkPage(QWidget):
 
         self.apply_btn.setEnabled(False)
         self.status.setText("Working…")
-        self.job = Job(work)
+        self.job = Job(work, "Adding watermark" if adding else "Removing watermark", cancellable=not adding)
         self.job.signals.progress.connect(lambda p, m: self.status.setText(f"{m} · {p}%"))
         self.job.signals.done.connect(lambda outs: self._done(outs, time.time() - started, adding))
         self.job.signals.failed.connect(self._failed)

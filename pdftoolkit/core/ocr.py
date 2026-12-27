@@ -76,21 +76,103 @@ class _OcrHelper:
             d.close()
 
 
+def is_photo(page) -> bool:
+    """A camera photo (of paper or a screen) rather than a clean scan or a digital page: the 'paper' is not
+    white anywhere near most of the page (uneven light, dark edges, a grey screen). Clean scans and
+    digital pages are 80-99% near-white; phone photos are well under a third."""
+    pix = page.get_pixmap(dpi=40, colorspace=pymupdf.csGRAY)
+    hist = [0] * 256
+    for v in pix.samples:
+        hist[v] += 1
+    n = sum(hist) or 1
+    return sum(hist[230:]) / n < 0.35
+
+
+def _native_dpi(page) -> float | None:
+    """Pixels per inch of the largest picture on the page (None when the page has no picture)."""
+    try:
+        infos = page.get_image_info()
+    except Exception:
+        return None
+    best = None
+    for info in infos:
+        r = pymupdf.Rect(info["bbox"])
+        if r.is_empty or not info.get("width"):
+            continue
+        if best is None or r.get_area() > best[0]:
+            best = (r.get_area(), info["width"] / (r.width / 72))
+    return best[1] if best else None
+
+
+def _deskew_angle(img) -> float:
+    """Small rotation (degrees) that makes the text lines horizontal: the angle whose row profile is the
+    most uneven (lines of text and gaps between them line up)."""
+    from PIL import Image
+    small = img.copy()
+    small.thumbnail((700, 700))
+    small = small.point(lambda v: 255 if v < 128 else 0)      # ink as white on black
+    best, best_score = 0.0, -1.0
+    for tenth in range(-60, 61, 5):                          # -6 to +6 degrees, half-degree steps
+        a = tenth / 10
+        rot = small.rotate(a, resample=Image.NEAREST, fillcolor=0)
+        rows = rot.resize((1, rot.height), Image.BOX).getdata()
+        mean = sum(rows) / len(rows)
+        score = sum((r - mean) ** 2 for r in rows)
+        if score > best_score:
+            best, best_score = a, score
+    return best
+
+
+def clean_photo(pix: pymupdf.Pixmap) -> pymupdf.Pixmap:
+    """Make a camera photo look like a clean scan for Tesseract: even out the light (divide out the
+    blurred background, which also turns dark edges and screen glow white), stretch the contrast and
+    straighten small tilts. Takes and returns a greyscale pixmap of the same size."""
+    from PIL import Image, ImageChops, ImageFilter, ImageOps
+    w, h = pix.width, pix.height
+    img = Image.frombytes("L", (w, h), pix.samples)
+    # the background: the paper's brightness around each point, without the letters
+    small = img.resize((max(8, w // 16), max(8, h // 16)), Image.BILINEAR)
+    bg = small.filter(ImageFilter.MaxFilter(5)).filter(ImageFilter.GaussianBlur(2)).resize((w, h), Image.BILINEAR)
+    # ink = how much darker than its background each pixel is; paper becomes white everywhere
+    ink = ImageChops.subtract(bg, img)
+    clean = ImageOps.invert(ImageOps.autocontrast(ink, cutoff=(0, 0.5)))
+    clean = clean.point(lambda v: 255 if v > 235 else v)      # wipe faint noise (screen texture, JPEG blocks)
+    clean = clean.filter(ImageFilter.MedianFilter(3))         # and the pixel grid of a photographed screen
+    angle = _deskew_angle(clean)
+    if abs(angle) >= 0.5:
+        clean = clean.rotate(angle, resample=Image.BICUBIC, fillcolor=255)
+    return pymupdf.Pixmap(pymupdf.csGRAY, w, h, clean.tobytes(), 0)
+
+
 def ocr_textpage(page, lang, dpi=450, tdir=None, erase_lines=True):
     """OCR the page as displayed (rotation included).
     Returns (helper, helper_page, textpage): helper_page shows the page (for finding photos and table lines);
     keep the helper open while using the textpage, then call helper.close()."""
     tdir = tdir or tessdata_dir()
+    photo = is_photo(page)
     # oversized pages (e.g. made from photos at 1 px = 1 pt) would give a huge image Tesseract can't read:
     # keep the long side at most ~5500 px (A4 at 470 dpi)
     longest = max(page.rect.width, page.rect.height) / 72
     dpi = max(min(dpi, int(5500 / longest)), 60)
+    if photo:
+        # a photo has no detail beyond its own pixels: enlarging it more than ~2.5x only blurs the letters
+        # and costs memory; at least 200 dpi keeps small print legible
+        native = _native_dpi(page)
+        if native:
+            dpi = max(min(dpi, int(native * 2.5)), min(dpi, 200))
     # a modest colour copy of the displayed page: enough to find photos and table lines
     helper = pymupdf.open()
     hp = helper.new_page(width=page.rect.width, height=page.rect.height)
-    hp.insert_image(hp.rect, pixmap=page.get_pixmap(dpi=min(dpi, 200)))
     # the sharp image Tesseract reads: greyscale, a third of the memory of colour (matters on small PCs)
     pix = page.get_pixmap(dpi=dpi, colorspace=pymupdf.csGRAY)
+    if photo:
+        # uneven light and dark edges: clean it up first. Table-line erasing is skipped, because the dark
+        # edges of a photo look like hundreds of long lines and erasing them wipes out the text.
+        pix = clean_photo(pix)
+        erase_lines = False
+        hp.insert_image(hp.rect, pixmap=pix)        # what layout analysis sees matches what was read
+    else:
+        hp.insert_image(hp.rect, pixmap=page.get_pixmap(dpi=min(dpi, 200)))
     if erase_lines:
         # table borders touching letters make Tesseract misread whole rows: paint them out first
         from .layout import find_tables, merge_segs, raster_segments

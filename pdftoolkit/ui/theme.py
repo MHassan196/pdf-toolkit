@@ -136,18 +136,19 @@ QFrame#DropZone[hover="true"] {{ border-color: {ACCENT}; background: {ACCENT_SOF
 QFrame#Line {{ background: {BORDER}; max-height: 1px; min-height: 1px; border: 0; }}
 
 /* inputs */
-QLineEdit, QSpinBox, QComboBox, QPlainTextEdit, QTextEdit {{ background: {SURFACE};
+QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox, QPlainTextEdit, QTextEdit {{ background: {SURFACE};
   border: 1px solid {BORDER_STRONG}; border-radius: 8px; padding: 0 10px; min-height: 36px; color: {TEXT};
   selection-background-color: #C7CAF5; selection-color: {TEXT}; }}
 QPlainTextEdit, QTextEdit {{ padding: 8px; }}
-QLineEdit:hover, QSpinBox:hover, QComboBox:hover {{ border-color: #98A2B3; }}
-QLineEdit:focus, QSpinBox:focus, QComboBox:focus, QPlainTextEdit:focus {{ border: 1.5px solid {ACCENT}; }}
+QLineEdit:hover, QSpinBox:hover, QDoubleSpinBox:hover, QComboBox:hover {{ border-color: #98A2B3; }}
+QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus, QPlainTextEdit:focus {{ border: 1.5px solid {ACCENT}; }}
 QLineEdit#Search {{ background: {BG}; border: 1px solid {BORDER}; border-radius: 9px; }}
 QLineEdit#Search:focus {{ background: {SURFACE}; border: 1.5px solid {ACCENT}; }}
 QComboBox::drop-down {{ border: 0; width: 26px; }}
 QComboBox QAbstractItemView {{ background: {SURFACE}; border: 1px solid {BORDER_STRONG};
   selection-background-color: {SELECTED}; selection-color: {TEXT}; padding: 4px; }}
-QSpinBox::up-button, QSpinBox::down-button {{ width: 0; border: 0; }}
+QSpinBox::up-button, QSpinBox::down-button, QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {{ width: 0;
+  border: 0; }}
 
 /* scrolling */
 QScrollArea, QScrollArea > QWidget > QWidget {{ background: transparent; border: 0; }}

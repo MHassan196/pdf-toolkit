@@ -619,8 +619,9 @@ def _image_bytes(doc, page, info, M) -> tuple[bytes, str] | None:
 
 # ---------------------------------------------------------------- page analysis
 
-def analyse(page, ocr_textpage=None, ocr_page=None, want_images: bool = True) -> PageLayout:
-    """Turn a page into layout items. For scanned pages pass the OCR textpage and its helper page."""
+def analyse(page, ocr_textpage=None, ocr_page=None, want_images: bool = True, photo: bool = False) -> PageLayout:
+    """Turn a page into layout items. For scanned pages pass the OCR textpage and its helper page.
+    photo: the page is a camera photo; its dark edges and uneven light are not table lines."""
     doc = page.parent
     pw, ph = page.rect.width, page.rect.height
     M = page.rotation_matrix if page.rotation else pymupdf.Identity
@@ -628,7 +629,7 @@ def analyse(page, ocr_textpage=None, ocr_page=None, want_images: bool = True) ->
     if scanned:
         spans = extract_spans(ocr_page, ocr_textpage, pymupdf.Identity)
         segs, boxes, dots = [], [], []
-        segs = merge_segs(raster_segments(page, 200))
+        segs = [] if photo else merge_segs(raster_segments(page, 200))
     else:
         spans = extract_spans(page, None, M)
         segs, boxes, dots = collect_shapes(page, M)

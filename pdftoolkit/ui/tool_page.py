@@ -70,7 +70,8 @@ class LanguagePicker(QWidget):
         if not code:
             return
         self.get.setEnabled(False)
-        self.job = Job(lambda progress: ocr.download_language(code, progress))
+        self.job = Job(lambda progress: ocr.download_language(code, progress),
+                       f"Downloading {ocr.LANG_NAMES.get(code, code)}")
         self.job.signals.progress.connect(lambda p, m: self.status.setText(f"{m}… {p}%"))
         self.job.signals.done.connect(lambda _: self._downloaded(code))
         self.job.signals.failed.connect(lambda m: (self.status.setText(
@@ -695,7 +696,7 @@ class ToolPage(QWidget):
             opts["_order"] = self.grid.order()
         tool = self.tool
         started = time.time()
-        self.job = Job(lambda progress: tool.run(files, opts, ctx, progress))
+        self.job = Job(lambda progress: tool.run(files, opts, ctx, progress), tool.name)
         self.job.signals.progress.connect(self._on_progress)
         self.job.signals.done.connect(lambda outs: self._on_done(outs, time.time() - started))
         self.job.signals.failed.connect(self._on_failed)

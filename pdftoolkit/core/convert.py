@@ -73,7 +73,7 @@ def pdf_to_word(file: str, out: str, progress=None, pages: str | list[int] = "",
             report(progress, 2 + (n + 0.3) * 94 / len(numbers), f"Reading text on page {pno + 1} (OCR) · {name}")
             helper, hp, tp = ocr.ocr_textpage(page, lang, 450)
             try:
-                L = layout.analyse(page, ocr_textpage=tp, ocr_page=hp)
+                L = layout.analyse(page, ocr_textpage=tp, ocr_page=hp, photo=ocr.is_photo(page))
             finally:
                 helper.close()
             ocr_pages += 1

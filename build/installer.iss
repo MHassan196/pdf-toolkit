@@ -1,6 +1,6 @@
 ; Inno Setup script: makes dist\PDF-Toolkit-Setup.exe from dist\PDF Toolkit\
 #define AppName "PDF Toolkit"
-#define AppVersion "1.2.0"
+#define AppVersion "1.3.0"
 
 [Setup]
 AppId={{6C1F3E2A-5B8D-4E7A-9C61-2F4D8A1B7E30}

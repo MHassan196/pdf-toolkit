@@ -8,10 +8,10 @@ A free, offline PDF toolkit for Windows. It doesn't need an account, has no wate
 |---|---|
 | Convert | PDF → Word · Word/Excel/PowerPoint → PDF · PDF → images · Images → PDF |
 | Organize | Merge · Split · Rotate, reorder & delete pages · Compress · Page numbers |
-| Edit & sign | Edit existing text · Add text, images, drawings, highlights, shapes · Sign · White-out · Undo/redo |
+| Edit & sign | Edit text in place (keeps its font, bold, size and colour) · Add text, images, drawings, highlights, shapes · Sign one page, chosen pages or all pages · White-out · Undo/redo |
 | Watermark | Add text or logo watermarks (live preview) · Remove watermarks |
 | Security | Password-protect (AES-256) · Unlock |
-| OCR | Make scanned PDFs searchable · Scan → Word or text · Fixes sideways pages · English built in, 25+ more languages as free downloads (Urdu, Arabic, Hindi, …) |
+| OCR | Make scanned PDFs and phone photos searchable · Scan → Word or text · Fixes sideways pages · English built in, 25+ more languages as free downloads (Urdu, Arabic, Hindi, …) |
 
 ## Installing (for people you share it with)
 

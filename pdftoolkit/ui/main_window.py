@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QAction, QKeySequence, QShortcut
-from PySide6.QtWidgets import (QButtonGroup, QHBoxLayout, QLineEdit, QMainWindow, QPushButton, QScrollArea,
+from PySide6.QtWidgets import (QButtonGroup, QHBoxLayout, QLineEdit, QMainWindow, QMessageBox, QPushButton, QScrollArea,
                                QStackedWidget, QVBoxLayout, QWidget)
 
 from .. import APP_NAME, settings
 from . import icons, theme
+from .busy import BusyOverlay
 from .editor import EditorPage
 from .home import HomePage
 from .other_pages import RecentPage, SettingsPage
@@ -51,6 +52,8 @@ class MainWindow(QMainWindow):
             self.stack.addWidget(w)
         self.tool_pages: dict[str, ToolPage] = {}
         self.go("home")
+        # covers the whole window while any job runs: no navigating away until it's done
+        self.busy = BusyOverlay(self)
 
     def _sidebar(self):
         side = QWidget()
@@ -159,7 +162,14 @@ class MainWindow(QMainWindow):
             self.nav_group.setExclusive(True)
 
     def _leave_editor(self) -> bool:
-        return self.stack.currentWidget() is not self.editor or self.editor.confirm_close()
+        """Leaving Edit PDF: ask about unsaved changes, then close the file so the editor starts empty
+        next time. False when the user chose to stay."""
+        if self.stack.currentWidget() is not self.editor:
+            return True
+        if not self.editor.confirm_close():
+            return False
+        self.editor.close_file(ask=False)
+        return True
 
     def go(self, key: str):
         if not self._leave_editor():
@@ -183,9 +193,10 @@ class MainWindow(QMainWindow):
             self.open_tool(key, [])
 
     def open_tool(self, key: str, files: list, clear: bool = False):
-        if not self._leave_editor() and key not in ("edit", "sign"):
-            return
         tool = BY_KEY[key]
+        staying = tool.page == "editor" and self.stack.currentWidget() is self.editor
+        if not staying and not self._leave_editor():
+            return
         if tool.page == "editor":
             self.stack.setCurrentWidget(self.editor)
             if files:
@@ -217,6 +228,15 @@ class MainWindow(QMainWindow):
         self._mark(None)
 
     def closeEvent(self, e):
+        if self.busy.busy():
+            job = self.busy.current()
+            r = QMessageBox.question(self, APP_NAME, f"“{job.title}” is still running. Stop it and close?",
+                                     QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            if r != QMessageBox.Yes:
+                e.ignore()
+                return
+            for j in list(self.busy.jobs):
+                j.cancel()
         if self.editor.confirm_close():
             e.accept()
         else:

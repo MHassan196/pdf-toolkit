@@ -14,7 +14,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QDialog, QHBoxLayout, QLabel, 
 from ..core import IMAGE_EXT
 from . import theme
 from .widgets import ReorderDrag, button, label
-from ..core.docx_render import WORD_PREVIEW_EXT, preview_doc
+from ..core.docx_render import WORD_PREVIEW_EXT
+from .worker import word_preview
 
 THUMB_W, THUMB_H = 118, 152          # page picture area
 CELL_W, CELL_H = 150, 206             # whole card
@@ -31,7 +32,7 @@ def open_doc(path: str) -> pymupdf.Document | None:
             img = pymupdf.open(str(p))
             return pymupdf.open("pdf", img.convert_to_pdf())
         if p.suffix.lower() in WORD_PREVIEW_EXT:
-            return preview_doc(str(p))
+            return word_preview(str(p))
         doc = pymupdf.open("pdf", p.read_bytes())
         return None if doc.needs_pass else doc
     except Exception:

@@ -14,7 +14,8 @@ from PySide6.QtWidgets import (QAbstractButton, QButtonGroup, QFileDialog, QFram
 
 from ..core import IMAGE_EXT, OFFICE_EXT
 from . import icons, theme
-from ..core.docx_render import WORD_PREVIEW_EXT, preview_doc
+from ..core.docx_render import WORD_PREVIEW_EXT
+from .worker import word_preview
 
 
 # ------------------------------------------------------------------ helpers
@@ -100,7 +101,7 @@ def render_thumb(path: str, w: int = 130, h: int = 165) -> QPixmap:
         if ext in IMAGE_EXT:
             img = QImage(path)
         elif ext == ".pdf" or ext in WORD_PREVIEW_EXT:
-            doc = pymupdf.open("pdf", Path(path).read_bytes()) if ext == ".pdf" else preview_doc(path)
+            doc = pymupdf.open("pdf", Path(path).read_bytes()) if ext == ".pdf" else word_preview(path)
             if doc is not None and not doc.needs_pass and doc.page_count:
                 page = doc[0]
                 zoom = min((w - pad) * 2 / page.rect.width, (h - pad) * 2 / page.rect.height)
