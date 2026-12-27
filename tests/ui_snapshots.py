@@ -17,10 +17,7 @@ out = ROOT / "tests" / "snapshots"
 out.mkdir(parents=True, exist_ok=True)
 
 app = QApplication(sys.argv)
-app.setStyle("Fusion")
-app.setPalette(theme.palette())
-app.setFont(QFont("Segoe UI", 10))
-app.setStyleSheet(theme.QSS)
+theme.setup(app)
 win = MainWindow()
 win.resize(1280, 820)
 win.show()

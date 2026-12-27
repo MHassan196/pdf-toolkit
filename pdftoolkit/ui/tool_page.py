@@ -15,9 +15,10 @@ from ..core import IMAGE_EXT, ocr, pdfops
 from . import icons, theme
 from .pages import PageGrid, PagePicker, PageViewer, describe_pages, ranges_text
 from .tools import Option, RunContext, Tool
-from .widgets import (CATEGORY_COLORS, ChoiceList, DropZone, ElidedLabel, FileGrid, Segmented, Toggle, button, icon_tile, label,
+from .widgets import (ChoiceList, DropZone, ElidedLabel, FileGrid, Segmented, Toggle, button, icon_tile, label,
                       pick_files, render_thumb)
 from .worker import Job
+from ..core.docx_render import WORD_PREVIEW_EXT, preview_doc
 
 
 class LanguagePicker(QWidget):
@@ -174,14 +175,14 @@ class ToolPage(QWidget):
         # ---------------- left: header + workspace
         left = QWidget()
         lv = QVBoxLayout(left)
-        lv.setContentsMargins(28, 16, 28, 24)
-        lv.setSpacing(14)
+        lv.setContentsMargins(32, 18, 32, 24)
+        lv.setSpacing(16)
         back = button("All tools", "Back", "back", theme.SUB)
         back.clicked.connect(self.back.emit)
         lv.addWidget(back, 0, Qt.AlignLeft)
         head = QHBoxLayout()
         head.setSpacing(14)
-        head.addWidget(icon_tile(tool.icon, CATEGORY_COLORS.get(tool.category, theme.ACCENT_TEXT), 44, 22))
+        head.addWidget(icon_tile(tool.icon, size=48, icon_size=24), 0, Qt.AlignTop)
         titles = QVBoxLayout()
         titles.setSpacing(2)
         titles.addWidget(label(tool.name, "H1"))
@@ -230,6 +231,7 @@ class ToolPage(QWidget):
         self.add_btn = button("Add files" if tool.multi else "Change file", icon="plus" if tool.multi else "file")
         self.add_btn.clicked.connect(self._browse)
         for b in (self.pick_btn, self.sort_btn, self.remove_btn, self.add_btn):
+            b.setObjectName("Small")
             bar.addWidget(b)
         v.addLayout(bar)
 
@@ -255,16 +257,15 @@ class ToolPage(QWidget):
         # tool strip above the preview
         strip = QHBoxLayout()
         strip.setSpacing(6)
-        self.strip_info = label("", "Sub")
-        strip.addWidget(self.strip_info)
-        strip.addStretch(1)
+        self.strip_info = ElidedLabel("", "Sub")
+        strip.addWidget(self.strip_info, 1)
         self.strip_buttons: list[QPushButton] = []
         mode = tool.pages
         if tool.cards:
             pass
         elif mode == "select":
             for text, kind in (("All", "all"), ("None", "none"), ("Odd", "odd"), ("Even", "even")):
-                b = button(text)
+                b = button(text, "Small")
                 b.clicked.connect(lambda _=False, k=kind: self.grid.select_pattern(k))
                 strip.addWidget(b)
         elif mode == "organize":
@@ -274,7 +275,7 @@ class ToolPage(QWidget):
                     ("Remove", "trash", lambda: self.grid.toggle_delete(), "Remove or restore the selected pages (Delete)"),
                     ("Reverse", "reverse", lambda: self.grid.reverse(), "Reverse the page order"),
                     ("Reset", "undo", lambda: self.grid.reset(), "Undo all changes")):
-                b = button(text, icon=ic, tip=tip)
+                b = button(text, "Small", icon=ic, tip=tip)
                 b.clicked.connect(fn)
                 strip.addWidget(b)
         right.addLayout(strip)
@@ -312,7 +313,7 @@ class ToolPage(QWidget):
         pv = QVBoxLayout(panel)
         pv.setContentsMargins(22, 24, 22, 22)
         pv.setSpacing(14)
-        pv.addWidget(label("Options" if tool.options else "Ready when you are", "H2"))
+        pv.addWidget(label("Options" if tool.options else "Output", "H2"))
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -429,7 +430,8 @@ class ToolPage(QWidget):
             self.page_sel[self.current] = self._grid_selection()
         self.current = f
         ext = Path(f).suffix.lower()
-        n = self.grid.load(f) if (ext == ".pdf" or ext in IMAGE_EXT) and self.tool.pages != "none" else 0
+        word = ext in WORD_PREVIEW_EXT
+        n = self.grid.load(f) if ((ext == ".pdf" or ext in IMAGE_EXT) and self.tool.pages != "none") or word else 0
         if n:
             self.preview.setCurrentWidget(self.grid)
             if self.tool.pages == "select":
@@ -764,7 +766,7 @@ class ResultPage(QWidget):
         badge.setPixmap(icons.pixmap("check", theme.SUCCESS, 30, 2.2))
         badge.setFixedSize(60, 60)
         badge.setAlignment(Qt.AlignCenter)
-        badge.setStyleSheet("background: rgba(76,200,138,0.14); border-radius: 30px;")
+        badge.setStyleSheet(f"background: {theme.SUCCESS_SOFT}; border-radius: 30px;")
         self.lay.addWidget(badge, 0, Qt.AlignHCenter)
         self.title = label("", "H1")
         self.title.setAlignment(Qt.AlignCenter)
@@ -850,8 +852,7 @@ class ResultPage(QWidget):
         tag = label((p.suffix.lstrip(".") or "DIR").upper()[:4])
         tag.setFixedSize(40, 40)
         tag.setAlignment(Qt.AlignCenter)
-        color = {"DOCX": "#6FA8FF", "PDF": theme.ACCENT_TEXT, "TXT": theme.SUB}.get(tag.text(), "#5ED3A0")
-        tag.setStyleSheet(f"background: {theme.RAISED}; border-radius: 8px; color: {color}; "
+        tag.setStyleSheet(f"background: {theme.ACCENT_SOFT}; border-radius: 9px; color: {theme.ACCENT_TEXT}; "
                           "font-size: 10px; font-weight: 700;")
         h.addWidget(tag)
         col = QVBoxLayout()

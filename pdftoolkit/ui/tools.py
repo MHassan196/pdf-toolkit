@@ -171,7 +171,7 @@ TOOLS: list[Tool] = [
          footer="Scanned pages are read with OCR automatically."),
     Tool("word2pdf", "Word to PDF", "DOCX, DOC, ODT, RTF to PDF", "Convert", "file-down", OFFICE_EXT,
          run=run_word2pdf, button="Convert to PDF", done_title="{n} converted to PDF", pages="none",
-         hint="Uses LibreOffice (free) to keep the layout exactly."),
+         hint="Works on its own for .docx files. For .doc, .odt and .rtf, install LibreOffice (free)."),
     Tool("pdf2img", "PDF to Image", "Save pages as JPG or PNG", "Convert", "image", PDF, run=run_pdf2img,
          button="Convert to images", done_title="Images ready", pages="select",
          options=[Option("format", "Image type", "choice", "png", [("png", "PNG"), ("jpg", "JPG")]),

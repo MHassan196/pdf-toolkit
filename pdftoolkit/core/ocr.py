@@ -65,51 +65,70 @@ def _score(words) -> int:
     return sum(1 for w in words if len(w[4]) >= 3 and sum(c.isalpha() for c in w[4]) >= 2)
 
 
+class _OcrHelper:
+    """Keeps the documents behind an OCR text page alive until close()."""
+
+    def __init__(self, *docs):
+        self.docs = docs
+
+    def close(self):
+        for d in self.docs:
+            d.close()
+
+
 def ocr_textpage(page, lang, dpi=450, tdir=None, erase_lines=True):
     """OCR the page as displayed (rotation included).
-    Returns (helper_doc, helper_page, textpage); keep helper_doc open while using the textpage."""
+    Returns (helper, helper_page, textpage): helper_page shows the page (for finding photos and table lines);
+    keep the helper open while using the textpage, then call helper.close()."""
     tdir = tdir or tessdata_dir()
     # oversized pages (e.g. made from photos at 1 px = 1 pt) would give a huge image Tesseract can't read:
     # keep the long side at most ~5500 px (A4 at 470 dpi)
     longest = max(page.rect.width, page.rect.height) / 72
     dpi = max(min(dpi, int(5500 / longest)), 60)
-    pix = page.get_pixmap(dpi=dpi)  # honours page rotation
-    tmp = pymupdf.open()
-    tp_page = tmp.new_page(width=page.rect.width, height=page.rect.height)
-    tp_page.insert_image(tp_page.rect, pixmap=pix)
+    # a modest colour copy of the displayed page: enough to find photos and table lines
+    helper = pymupdf.open()
+    hp = helper.new_page(width=page.rect.width, height=page.rect.height)
+    hp.insert_image(hp.rect, pixmap=page.get_pixmap(dpi=min(dpi, 200)))
+    # the sharp image Tesseract reads: greyscale, a third of the memory of colour (matters on small PCs)
+    pix = page.get_pixmap(dpi=dpi, colorspace=pymupdf.csGRAY)
     if erase_lines:
         # table borders touching letters make Tesseract misread whole rows: paint them out first
         from .layout import find_tables, merge_segs, raster_segments
-        found = merge_segs(raster_segments(tp_page, 200))
+        found = merge_segs(raster_segments(hp, 200))
         # only real lines: table grids and long thin rules, never the stems of big letters
         _, loose = find_tables(found, [])
         loose_ids = {id(s) for s in loose}
-        segs = [s for s in found if s.width <= 2.5 and (id(s) not in loose_ids or
-                                                        (s.o == "h" and s.b - s.a >= 60))]
-        if segs:
-            sh = tp_page.new_shape()
-            for s in segs:
-                if s.o == "h":
-                    sh.draw_line((s.a - 1, s.pos), (s.b + 1, s.pos))
-                else:
-                    sh.draw_line((s.pos, s.a - 1), (s.pos, s.b + 1))
-                sh.finish(color=(1, 1, 1), width=max(s.width, 0.6) + 1.0)
-            sh.commit()
-            pix = tp_page.get_pixmap(dpi=dpi)
-            tmp.close()
-            tmp = pymupdf.open()
-            tp_page = tmp.new_page(width=page.rect.width, height=page.rect.height)
-            tp_page.insert_image(tp_page.rect, pixmap=pix)
-    tp = tp_page.get_textpage_ocr(language=lang, dpi=dpi, full=True, tessdata=str(tdir))
-    return tmp, tp_page, tp
+        k = dpi / 72
+        for sg in found:
+            if sg.width > 2.5 or (id(sg) in loose_ids and not (sg.o == "h" and sg.b - sg.a >= 60)):
+                continue
+            half = (max(sg.width, 0.6) + 1.0) / 2
+            if sg.o == "h":
+                r = (sg.a - 1, sg.pos - half, sg.b + 1, sg.pos + half)
+            else:
+                r = (sg.pos - half, sg.a - 1, sg.pos + half, sg.b + 1)
+            box = pymupdf.IRect(int(r[0] * k), int(r[1] * k), int(r[2] * k) + 1, int(r[3] * k) + 1) & pix.irect
+            if not box.is_empty:
+                pix.set_rect(box, (255,))
+    # MuPDF's OCR returns nothing for greyscale images: hand it a colour copy, freeing the grey one first
+    rgb = pymupdf.Pixmap(pymupdf.csRGB, pix)
+    del pix
+    ocr_pdf = pymupdf.open("pdf", rgb.pdfocr_tobytes(language=lang, tessdata=str(tdir)))
+    del rgb
+    ocr_page = ocr_pdf[0]
+    unzoom = page.rect.width / ocr_page.rect.width
+    tp = ocr_page.get_textpage(flags=3, matrix=pymupdf.Matrix(unzoom, unzoom))
+    import weakref
+    tp.parent = weakref.proxy(hp)       # read it through the helper page (same displayed coordinates)
+    return _OcrHelper(ocr_pdf, helper), hp, tp
 
 
 def _ocr(page, lang, dpi, tdir, erase=True):
     """OCR the page as it is displayed. Returns (words, text) in displayed coordinates."""
-    tmp, tp_page, tp = ocr_textpage(page, lang, dpi, tdir, erase)
+    helper, tp_page, tp = ocr_textpage(page, lang, dpi, tdir, erase)
     words = tp_page.get_text("words", textpage=tp)
     text = tp_page.get_text("text", textpage=tp)
-    tmp.close()
+    helper.close()
     return words, text
 
 

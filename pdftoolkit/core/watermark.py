@@ -43,7 +43,11 @@ def _mark_new_streams(page, before: set):
 
 
 def _anchor(page, position):
-    fx, fy = POSITIONS.get(position, POSITIONS["center"])
+    """position: a name from POSITIONS, or (fx, fy) fractions of the page (from dragging in the preview)."""
+    if isinstance(position, (tuple, list)) and len(position) == 2:
+        fx, fy = (min(1.0, max(0.0, float(v))) for v in position)
+    else:
+        fx, fy = POSITIONS.get(position, POSITIONS["center"])
     r = page.rect  # visible (rotated) page area
     return pymupdf.Point(r.x0 + r.width * fx, r.y0 + r.height * fy)
 

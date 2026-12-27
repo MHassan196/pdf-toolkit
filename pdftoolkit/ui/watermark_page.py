@@ -15,7 +15,7 @@ from ..core import watermark
 from ..core.pdfops import PdfError, open_pdf, parse_pages, save
 from . import theme
 from .tools import BY_KEY
-from .widgets import DropZone, Segmented, Toggle, button, label, pick_files
+from .widgets import DropZone, ElidedLabel, Segmented, Toggle, button, icon_tile, label, pick_files
 from .worker import Job
 
 COLORS = ["#D13B34", "#6B7280", "#2F6FDB", "#1B1F27"]
@@ -24,11 +24,16 @@ GRID = ["top-left", "top-center", "top-right", "middle-left", "center", "middle-
 
 
 class PreviewView(QWidget):
-    """Paints the rendered page scaled to fit whatever space it gets."""
+    """Paints the rendered page scaled to fit whatever space it gets. While adding a watermark, a press or
+    drag on the page moves the watermark there (reported as fractions of the page)."""
+    moved = Signal(float, float)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.img = QImage()
+        self.draggable = False
+        self.marker = None          # (fx, fy) of the watermark centre, drawn as a crosshair while dragging
+        self._dragging = False
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.setMinimumSize(200, 200)
 
@@ -45,7 +50,53 @@ class PreviewView(QWidget):
         s = min(self.width() / self.img.width(), self.height() / self.img.height())
         w, h = self.img.width() * s, self.img.height() * s
         from PySide6.QtCore import QRectF
-        p.drawImage(QRectF((self.width() - w) / 2, (self.height() - h) / 2, w, h), self.img)
+        r = QRectF((self.width() - w) / 2, (self.height() - h) / 2, w, h)
+        p.drawImage(r, self.img)
+        if self._dragging and self.marker is not None:
+            from PySide6.QtGui import QColor, QPen
+            x, y = r.x() + r.width() * self.marker[0], r.y() + r.height() * self.marker[1]
+            p.setRenderHint(QPainter.Antialiasing)
+            p.setPen(QPen(QColor(theme.ACCENT), 1.5, Qt.DashLine))
+            p.drawLine(int(r.left()), int(y), int(r.right()), int(y))
+            p.drawLine(int(x), int(r.top()), int(x), int(r.bottom()))
+            p.setBrush(QColor(theme.ACCENT))
+            p.drawEllipse(QRectF(x - 5, y - 5, 10, 10))
+
+    def _page_rect(self):
+        from PySide6.QtCore import QRectF
+        if self.img.isNull():
+            return None
+        s = min(self.width() / self.img.width(), self.height() / self.img.height())
+        w, h = self.img.width() * s, self.img.height() * s
+        return QRectF((self.width() - w) / 2, (self.height() - h) / 2, w, h)
+
+    def _report(self, pos):
+        r = self._page_rect()
+        if r is None or r.width() < 1:
+            return
+        fx = min(1.0, max(0.0, (pos.x() - r.x()) / r.width()))
+        fy = min(1.0, max(0.0, (pos.y() - r.y()) / r.height()))
+        self.marker = (fx, fy)
+        self.update()
+        self.moved.emit(fx, fy)
+
+    def mousePressEvent(self, e):
+        if self.draggable and e.button() == Qt.LeftButton and self._page_rect() is not None \
+                and self._page_rect().contains(e.position()):
+            self._dragging = True
+            self._report(e.position())
+
+    def mouseMoveEvent(self, e):
+        if self._dragging:
+            self._report(e.position())
+        elif self.draggable:
+            r = self._page_rect()
+            self.setCursor(Qt.SizeAllCursor if r is not None and r.contains(e.position()) else Qt.ArrowCursor)
+
+    def mouseReleaseEvent(self, e):
+        if self._dragging:
+            self._dragging = False
+            self.update()
 
 
 def _slider(lo, hi, val):
@@ -76,23 +127,26 @@ class WatermarkPage(QWidget):
         root.setSpacing(0)
         left = QWidget()
         lv = QVBoxLayout(left)
-        lv.setContentsMargins(28, 16, 28, 24)
-        lv.setSpacing(14)
+        lv.setContentsMargins(32, 18, 32, 24)
+        lv.setSpacing(16)
         back = button("All tools", "Back", "back", theme.SUB)
         back.clicked.connect(self.back.emit)
         lv.addWidget(back, 0, Qt.AlignLeft)
         head = QHBoxLayout()
+        head.setSpacing(14)
+        head.addWidget(icon_tile("drop", size=48, icon_size=24), 0, Qt.AlignTop)
         titles = QVBoxLayout()
-        titles.setSpacing(4)
-        self.title = label("Add or remove a watermark", "H1")
+        titles.setSpacing(2)
+        titles.addWidget(label("Watermark", "H1"))
+        self.title = ElidedLabel("Add a text or logo watermark, or remove one", "Sub")
         titles.addWidget(self.title)
-        head.addLayout(titles)
-        head.addStretch(1)
-        self.choose = button("Choose another file", icon="plus")
+        head.addLayout(titles, 1)
+        self.choose = button("Change file", "Small", icon="file")
         self.choose.clicked.connect(self._browse)
         self.choose.hide()
         head.addWidget(self.choose)
         self.mode = Segmented([("add", "Add watermark"), ("remove", "Remove watermark")])
+        self.mode.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.mode.changed.connect(self._mode_changed)
         head.addWidget(self.mode)
         lv.addLayout(head)
@@ -113,6 +167,10 @@ class WatermarkPage(QWidget):
         self.prev.clicked.connect(lambda: self._go(-1))
         self.next.clicked.connect(lambda: self._go(1))
         self.preview = PreviewView()
+        self.preview.setMouseTracking(True)
+        self.preview.draggable = True
+        self.preview.setToolTip("Drag on the page to move the watermark")
+        self.preview.moved.connect(self._dragged_to)
         row.addWidget(self.prev)
         row.addWidget(self.preview, 1)
         row.addWidget(self.next)
@@ -219,7 +277,7 @@ class WatermarkPage(QWidget):
             b.setFixedSize(24, 24)
             b.setToolTip(c)
             b.setAccessibleName(f"Colour {c}")
-            b.setStyleSheet(f"QPushButton {{ background: {c}; border: 1px solid #3A404A; border-radius: 12px; min-height: 0; padding: 0; }}"
+            b.setStyleSheet(f"QPushButton {{ background: {c}; border: 1px solid rgba(16,24,40,0.18); border-radius: 12px; min-height: 0; padding: 0; }}"
                             f"QPushButton:checked {{ border: 2px solid {theme.TEXT}; }}")
             b.setChecked(c == self.color)
             b.clicked.connect(lambda _=False, c=c: self._set_color(c))
@@ -277,6 +335,7 @@ class WatermarkPage(QWidget):
 
     def _mode_changed(self, mode):
         self.opt_stack.setCurrentIndex(0 if mode == "add" else 1)
+        self.preview.draggable = mode == "add"
         self.apply_btn.setText("Apply watermark" if mode == "add" else "Remove watermarks")
         self._changed()
 
@@ -297,6 +356,16 @@ class WatermarkPage(QWidget):
 
     def _set_pos(self, name):
         self.position = name
+        self.pos_group.setExclusive(True)
+        self._changed()
+
+    def _dragged_to(self, fx, fy):
+        """The watermark was dragged in the preview: any spot, not just the nine presets."""
+        self.position = (round(fx, 4), round(fy, 4))
+        self.pos_group.setExclusive(False)
+        for b in self.pos_group.buttons():
+            b.setChecked(False)
+        self._timer.setInterval(60)
         self._changed()
 
     def _set_color(self, c):

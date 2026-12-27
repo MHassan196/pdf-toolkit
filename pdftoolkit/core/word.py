@@ -19,7 +19,7 @@ import pymupdf
 from docx import Document
 from docx.enum.section import WD_SECTION
 from docx.enum.table import WD_ROW_HEIGHT_RULE, WD_TABLE_ALIGNMENT
-from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_LINE_SPACING, WD_TAB_ALIGNMENT
+from docx.enum.text import WD_UNDERLINE, WD_ALIGN_PARAGRAPH, WD_LINE_SPACING, WD_TAB_ALIGNMENT
 from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
@@ -28,8 +28,11 @@ from docx.shared import Pt, RGBColor
 from .layout import Image, Line, PageLayout, Rule, Table
 
 ASC = 0.80          # where Word puts the baseline inside an exact-height line (fraction from the top)
-PAD = 0.6           # left/right padding inside table cells (pt)
+PAD = 0.3           # left/right padding inside table cells (pt)
 TINY = 0.15         # height of the spacer paragraphs Word needs around tables (pt)
+# Google Docs won't draw an empty paragraph shorter than ~2.6pt. Spacers and rule lines give most of
+# that back from their space-before, so pages don't grow there (Word ends up a hair tighter instead).
+GDOCS_GIVE = 2.0
 TWIP = 20
 SERIF_HINTS = ("times", "serif", "georgia", "garamond", "cambria", "bookman", "roman", "minion", "palatino",
                "baskerville", "caslon", "didot", "bodoni", "merriweather", "playfair", "lora", "crimson",
@@ -126,6 +129,79 @@ def text_width(text: str, name: str, bold: bool, italic: bool, size: float) -> f
         return _measure_font(name, bold, italic).text_length(text, fontsize=size)
     except Exception:
         return len(text) * size * 0.5
+
+
+# ---------------------------------------------------------------- schema order
+# Word forgives properties in any order; Google Docs and others silently drop the ones out of place
+# (a table's fixed widths and cell padding among them). Everything is put in the order the standard sets.
+_ORDER = {
+    "pPr": "pStyle keepNext keepLines pageBreakBefore framePr widowControl numPr suppressLineNumbers pBdr shd "
+           "tabs suppressAutoHyphens kinsoku wordWrap overflowPunct topLinePunct autoSpaceDE autoSpaceDN bidi "
+           "adjustRightInd snapToGrid spacing ind contextualSpacing mirrorIndents suppressOverlap jc "
+           "textDirection textAlignment textboxTightWrap outlineLvl divId cnfStyle rPr sectPr pPrChange",
+    "rPr": "rStyle rFonts b bCs i iCs caps smallCaps strike dstrike outline shadow emboss imprint noProof "
+           "snapToGrid vanish webHidden color spacing w kern position sz szCs highlight u effect bdr shd fitText "
+           "vertAlign rtl cs em lang eastAsianLayout specVanish oMath",
+    "tblPr": "tblStyle tblpPr tblOverlap bidiVisual tblStyleRowBandSize tblStyleColBandSize tblW jc tblCellSpacing "
+             "tblInd tblBorders shd tblLayout tblCellMar tblLook tblCaption tblDescription",
+    "tcPr": "cnfStyle tcW gridSpan hMerge vMerge tcBorders shd noWrap tcMar textDirection tcFitText vAlign hideMark",
+    "trPr": "cnfStyle divId gridBefore gridAfter wBefore wAfter cantSplit trHeight tblHeader tblCellSpacing jc hidden",
+}
+_RANK = {k: {n: i for i, n in enumerate(v.split())} for k, v in _ORDER.items()}
+
+
+def _tidy_sizes(root):
+    """Runs without a size (tabs, mostly) would use the 11pt default. Word clips them to an exact line
+    height; Google Docs grows the line to fit them, so small text gets big gaps. Give them their
+    neighbour's size, and the paragraph mark the paragraph's smallest."""
+    W_SZ, W_RPR = qn("w:sz"), qn("w:rPr")
+
+    def size_of(r):
+        rpr = r.find(W_RPR)
+        sz = rpr.find(W_SZ) if rpr is not None else None
+        return sz.get(qn("w:val")) if sz is not None else None
+
+    def set_size(holder, val):
+        rpr = holder.find(W_RPR)
+        if rpr is None:
+            rpr = _el("w:rPr")
+            holder.insert(0, rpr) if holder.tag == qn("w:r") else holder.append(rpr)
+        if rpr.find(W_SZ) is None:
+            rpr.append(_el("w:sz", **{"w:val": val}))
+            rpr.append(_el("w:szCs", **{"w:val": val}))
+
+    for para in root.iter(qn("w:p")):
+        runs = [r for r in para.iter(qn("w:r"))]
+        sizes = [size_of(r) for r in runs]
+        known = [v for v in sizes if v]
+        if not known:
+            continue
+        for i, r in enumerate(runs):
+            if sizes[i]:
+                continue
+            prev = next((sizes[j] for j in range(i - 1, -1, -1) if sizes[j]), None)
+            nxt = next((sizes[j] for j in range(i + 1, len(runs)) if sizes[j]), None)
+            set_size(r, prev or nxt)
+        ppr = para.find(qn("w:pPr"))
+        if ppr is None:
+            ppr = _el("w:pPr")
+            para.insert(0, ppr)
+        set_size(ppr, min(known, key=lambda v: int(v)))
+
+
+def _normalise(root):
+    for kind, rank in _RANK.items():
+        for el in root.iter(qn(f"w:{kind}")):
+            kids = list(el)
+            seen = {}
+            for k in kids:                       # duplicates: the last one written wins
+                seen[k.tag] = k
+            keep = [k for k in kids if seen.get(k.tag) is k]
+            keep.sort(key=lambda k: rank.get(k.tag.split("}")[-1], 999))
+            for k in kids:
+                el.remove(k)
+            for k in keep:
+                el.append(k)
 
 
 # ---------------------------------------------------------------- low-level docx helpers
@@ -245,6 +321,13 @@ def tiny_paragraph(p):
     return p
 
 
+def slack(gap: float) -> float:
+    """Big empty gaps give a little back, so editors that lay text out slightly taller (Google Docs,
+    WPS...) don't push the page's last lines onto a new page. Normal spacing stays exact."""
+    gap = max(0.0, gap)
+    return gap if gap <= 24 else 24 + (gap - 24) * 0.85
+
+
 # ---------------------------------------------------------------- layout: rows and columns
 
 class Region:
@@ -352,7 +435,7 @@ class Writer:
         else:
             left = right = top = 36.0
             bottom = 36.0
-        bottom = min(bottom * 0.35, 20.0)
+        bottom = min(bottom * 0.2, 8.0)
         sec.left_margin, sec.right_margin = Pt(left), Pt(right)
         sec.top_margin, sec.bottom_margin = Pt(top), Pt(bottom)
         sec.header_distance = Pt(0)
@@ -364,6 +447,8 @@ class Writer:
             tiny_paragraph(self.doc.add_paragraph())
 
     def save(self, path: str):
+        _tidy_sizes(self.doc.element)
+        _normalise(self.doc.element)
         body = self.doc.element.body
         blocks = [k for k in body.iterchildren() if k.tag in (qn("w:p"), qn("w:tbl"))]
         if blocks and blocks[-1].tag == qn("w:tbl"):
@@ -373,8 +458,15 @@ class Writer:
     # ------------------------------------------------ recursive layout
 
     def fill(self, region: Region, items, L: PageLayout):
+        pending: list = []          # consecutive single-column bands: one leaf, so paragraphs can span them
+
+        def flush():
+            if pending:
+                self.leaf(region, list(pending), L)
+                pending.clear()
         for band in _bands(items):
             if all(isinstance(it, Rule) for it in band):
+                flush()
                 self.rules(region, band)
                 continue
             cols = _columns(band) if len(band) > 1 else [band]
@@ -387,9 +479,11 @@ class Writer:
                 if len(split) > 1:
                     cols = split
             if len(cols) > 1 and not self._single_line_row(cols):
+                flush()
                 self.columns(region, cols, L)
             else:
-                self.leaf(region, band, L)
+                pending.extend(band)
+        flush()
 
     @staticmethod
     def _single_line_row(cols) -> bool:
@@ -434,7 +528,7 @@ class Writer:
         gap = top - region.cursor
         if region.reuse is not None or gap > 1.5 or region.pending_gap:
             p = tiny_paragraph(region.paragraph())
-            p.paragraph_format.space_before = Pt(max(0.0, gap - TINY))
+            p.paragraph_format.space_before = Pt(max(0.0, slack(gap - TINY) - GDOCS_GIVE))
             region.cursor = max(top, region.cursor + TINY)
 
     # ------------------------------------------------ leaf content
@@ -504,7 +598,7 @@ class Writer:
         pf.line_spacing_rule = WD_LINE_SPACING.EXACTLY
         pf.line_spacing = Pt(pitch)
         pf.space_after = Pt(0)
-        pf.space_before = Pt(max(0.0, top - region.cursor))
+        pf.space_before = Pt(slack(top - region.cursor))
         region.cursor = top + n * pitch
         avail = max(1.0, region.x1 - region.x0)
         centre = (region.x0 + region.x1) / 2
@@ -521,16 +615,17 @@ class Writer:
             indent = max(0.0, min(min(ln.x0 for ln in group) - region.x0, avail - max(widths) - 0.5))
             pf.left_indent = Pt(indent)
         limit = avail - indent - 0.4
-        spacing = _fit_spacing(group, limit=limit, per_line=True)
+        scale = fit_scale(group, [limit] * n, flowing=False, tight=True)
+        spacing = _fit_spacing(group, limit=limit, per_line=True) if scale >= 1.0 else {}
         for li, ln in enumerate(group):
             if li:
                 p.add_run().add_break()
             for si, seg in enumerate(ln.segs):
                 if si:
-                    self._run(p, " ", seg.spans[0], 0.0, region)
+                    self._run(p, " ", seg.spans[0], 0.0, region, scale)
                 for sp in seg.spans:
                     self._run(p, sp.text.lstrip(" ") if sp is ln.segs[0].spans[0] else sp.text, sp,
-                              spacing.get(id(seg), 0.0), region)
+                              spacing.get(id(seg), 0.0), region, scale)
 
     def paragraph(self, region: Region, group: list[Line], right_edge: float):
         first, last = group[0], group[-1]
@@ -560,7 +655,7 @@ class Writer:
         gap = top - region.cursor
         if getattr(region, "pending_gap", False):
             region.pending_gap = False
-        pf.space_before = Pt(max(0.0, gap))
+        pf.space_before = Pt(slack(gap))
         region.cursor = top + pad_top + n * pitch + pad_bottom
 
         # horizontal placement
@@ -627,19 +722,34 @@ class Writer:
             pf.tab_stops.add_tab_stop(Pt(max(0.0, pos)),
                                       WD_TAB_ALIGNMENT.RIGHT if kind == "right" else WD_TAB_ALIGNMENT.LEFT)
 
-        # runs, with letter spacing that keeps each line at its original width
-        spacing = _fit_spacing(group)
+        # room for each line, then a font size that fits it (and letter spacing only to stretch)
+        li_ind = pf.left_indent.pt if pf.left_indent is not None else 0.0
+        fi_ind = pf.first_line_indent.pt if pf.first_line_indent is not None else 0.0
+        ri_ind = pf.right_indent.pt if pf.right_indent is not None else 0.0
+        if align in (WD_ALIGN_PARAGRAPH.CENTER, WD_ALIGN_PARAGRAPH.RIGHT):
+            rooms = [width - li_ind - ri_ind] * n
+        else:
+            rooms = [width - ri_ind - (ln.x0 - region.x0) for ln in group]
+            rooms[0] = width - ri_ind - li_ind - fi_ind - (0 if not bullet else 0)
+        flowing = n > 1
+        scale = fit_scale(group, rooms, flowing)
+        spacing = _fit_spacing(group) if scale >= 1.0 else {}
+        if flowing and align == WD_ALIGN_PARAGRAPH.LEFT and n > 1:
+            # give wrapped text a little more room so editors with slightly wider text wrap in the same places
+            pf.right_indent = Pt(max(0.0, ri_ind - size * 0.6))
         for li, ln in enumerate(group):
             for si, seg in enumerate(ln.segs):
                 if si > 0:
                     p.add_run("\t")
                 elif li > 0:
-                    if not ln.segs[0].spans[0].text.startswith(" "):
-                        self._run(p, " ", ln.segs[0].spans[0], 0.0, region)
+                    if align in (WD_ALIGN_PARAGRAPH.CENTER, WD_ALIGN_PARAGRAPH.RIGHT):
+                        p.add_run().add_break()     # centred lines (titles, addresses) keep their breaks
+                    elif not ln.segs[0].spans[0].text.startswith(" "):
+                        self._run(p, " ", ln.segs[0].spans[0], 0.0, region, scale)
                 for sp in seg.spans:
-                    self._run(p, sp.text, sp, spacing.get(id(seg), 0.0), region)
+                    self._run(p, sp.text, sp, spacing.get(id(seg), 0.0), region, scale)
 
-    def _run(self, p, text, sp, spacing, region):
+    def _run(self, p, text, sp, spacing, region, scale=1.0):
         if not text:
             return
         parent = p
@@ -657,7 +767,7 @@ class Writer:
         if rfonts is not None:
             for a in ("w:ascii", "w:hAnsi", "w:cs", "w:eastAsia"):
                 rfonts.set(qn(a), fname)
-        f.size = Pt(max(1.0, round(sp.size * 2) / 2))
+        f.size = Pt(max(1.0, math.floor(sp.size * scale * 2 + 0.25) / 2 if scale < 1 else round(sp.size * 2) / 2))
         f.bold = sp.bold
         f.italic = sp.italic
         if sp.underline or sp.link:
@@ -723,7 +833,7 @@ class Writer:
     def image(self, region: Region, im: Image):
         p = region.paragraph()
         pf = p.paragraph_format
-        pf.space_before = Pt(max(0.0, im.y0 - region.cursor))
+        pf.space_before = Pt(slack(im.y0 - region.cursor))
         pf.space_after = Pt(0)
         pf.left_indent = Pt(max(0.0, im.x0 - region.x0))
         pf.line_spacing_rule = WD_LINE_SPACING.SINGLE
@@ -749,7 +859,10 @@ class Writer:
         """Horizontal lines at one height: a 1pt paragraph whose underlined tabs draw them."""
         rules = sorted(rules, key=lambda r: r.x0)
         width = max(r.width for r in rules)
-        size = max(2.0, min(14.0, round((width - 0.05) / 0.075 * 2) / 2))
+        # a small font keeps the line short in editors that won't clip it (Google Docs); a thick
+        # underline keeps the stroke close to the original's weight
+        size = 2.0
+        heavy = width > 0.35
         offset = 1.0 + 0.13 * size          # where the underline lands below the paragraph top
         y = sum(r.y for r in rules) / len(rules)
         p = region.paragraph()
@@ -758,7 +871,7 @@ class Writer:
         pf.line_spacing = Pt(1)
         pf.space_after = Pt(0)
         top = y - offset
-        pf.space_before = Pt(max(0.0, top - region.cursor))
+        pf.space_before = Pt(max(0.0, slack(top - region.cursor) - (GDOCS_GIVE - 0.8)))
         pf.left_indent = Pt(0)
         pf.right_indent = Pt(0)
         x = region.x0
@@ -772,7 +885,7 @@ class Writer:
                     run = p.add_run("\t")
                     run.font.size = Pt(size)
                     if under:
-                        run.underline = True
+                        run.underline = WD_UNDERLINE.THICK if heavy else True
                         run.font.color.rgb = RGBColor.from_string(r.color.lstrip("#").upper()[:6] or "000000")
             x = b
         rpr = _el("w:rPr")
@@ -799,6 +912,50 @@ def _is_bullet(seg) -> bool:
 def _is_ocr(spans) -> bool:
     """OCR word boxes are loose: don't stretch letters far to fill them."""
     return any("GlyphLess" in sp.font for sp in spans)
+
+
+def _natural(ln_or_seg) -> float:
+    return sum(text_width(sp.text, sp.word_font, sp.bold, sp.italic, round(sp.size * 2) / 2)
+               for sp in ln_or_seg.spans)
+
+
+def fit_scale(group: list[Line], avail: list[float], flowing: bool, tight: bool = False) -> float:
+    """Font-size factor so the text fits its room in the Word font WITHOUT letter spacing
+    (Google Docs and others ignore letter spacing; a line that's too wide wraps and pushes the page over).
+    avail: room for each line. flowing: the paragraph rewraps, so only the total matters."""
+    need = []
+    for ln, room in zip(group, avail):
+        if len(ln.segs) > 1:
+            # tabbed pieces: each must fit before the next one starts
+            for a, b in zip(ln.segs, ln.segs[1:]):
+                nat = _natural(a)
+                if nat > 0:
+                    need.append(max(1.0, b.x0 - a.x0 - 2) / nat)
+            last = ln.segs[-1]
+            nat = _natural(last)
+            if nat > 0:
+                need.append(max(1.0, room - (last.x0 - ln.x0)) / nat)
+        else:
+            nat = _natural(ln)
+            if nat > 0 and not flowing:
+                need.append(room / nat)
+    if flowing:
+        total_nat = sum(_natural(ln) for ln in group if len(ln.segs) == 1)
+        total_room = sum(room for ln, room in zip(group, avail) if len(ln.segs) == 1)
+        # the last line is usually short: compare against the room the other lines really use
+        if len(group) > 1 and total_nat:
+            last_room = avail[-1]
+            total_room -= last_room - min(last_room, _natural(group[-1]) * 1.02)
+            need.append(total_room / total_nat)
+    if not need:
+        return 1.0
+    if tight:
+        # table cells can't grow sideways: editors that round tiny text wider (Google Docs) need real room
+        size = max(sp.size for ln in group for sp in ln.spans)
+        k = min(need) * 0.92 - 0.8 / max(1.0, min(_natural(ln) for ln in group if ln.spans) or 1.0)
+        return max(0.7, min(1.0, k))
+    k = min(need) * 0.985                  # a little slack for rounding between editors
+    return max(0.78, min(1.0, k))
 
 
 def _fit_spacing(group: list[Line], limit: float | None = None, per_line: bool = False) -> dict:
@@ -828,7 +985,7 @@ def _fit_spacing(group: list[Line], limit: float | None = None, per_line: bool =
                 singles.append(seg)
             else:
                 size = max(sp.size for sp in seg.spans)
-                low = -0.35 * size if limit is not None else -0.25 * size
+                low = -0.03 * size
                 hi = 0.12 * size if _is_ocr(seg.spans) else 0.6 * size
                 out[id(seg)] = max(low, min(hi, (target - measured) / chars - 0.01))
     if singles and para_chars:
@@ -842,7 +999,7 @@ def _fit_spacing(group: list[Line], limit: float | None = None, per_line: bool =
             if ch > 1:
                 val = min(val, (ln.x1 - ln.x0 - m) / ch - 0.02)
         hi = 0.12 * size if _is_ocr([sp for ln in group for sp in ln.spans]) else 0.6 * size
-        val = max(-0.25 * size, min(hi, val))
+        val = max(-0.03 * size, min(hi, val))
         for seg in singles:
             out[id(seg)] = val
     return out

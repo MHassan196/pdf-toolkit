@@ -19,7 +19,7 @@ A free, offline PDF toolkit for Windows. It doesn't need an account, has no wate
 2. Windows may show **"Windows protected your PC"** because the app isn't signed with a paid certificate. Click **More info → Run anyway**.
 3. The installer doesn't need admin rights, and you can choose any drive.
 
-**Word/Excel/PowerPoint → PDF** needs [LibreOffice](https://www.libreoffice.org/download/) (free). Every other tool works on its own.
+**Word → PDF** works on its own for .docx files. For .doc, .odt, .rtf, Excel and PowerPoint it needs [LibreOffice](https://www.libreoffice.org/download/) (free). Every other tool works on its own.
 
 ## Building it yourself
 
@@ -40,4 +40,4 @@ powershell -ExecutionPolicy Bypass -File build\build.ps1
 
 GNU AGPL v3 (see `LICENSE`), because the app is built on PyMuPDF. If you share the app, you must also offer its source code, for example by keeping this repository public.
 
-It uses these libraries: PySide6 (LGPL), PyMuPDF with Tesseract OCR (AGPL / Apache-2.0), python-docx (MIT), Pillow (MIT-CMU), and LibreOffice (MPL, optional, not bundled).
+It uses these libraries: PySide6 (LGPL), PyMuPDF with Tesseract OCR (AGPL / Apache-2.0), python-docx (MIT), Pillow (MIT-CMU), and LibreOffice (MPL, optional, not bundled). Fonts: Poppins and Inter (SIL Open Font License, see `assets/fonts`).

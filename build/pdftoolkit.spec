@@ -15,6 +15,7 @@ a = Analysis(
     pathex=[str(ROOT)],
     datas=[(str(ROOT / "assets" / "icon.ico"), "assets"),
            (str(ROOT / "assets" / "tessdata"), "assets/tessdata"),
+           (str(ROOT / "assets" / "fonts"), "assets/fonts"), (str(ROOT / "assets" / "ui"), "assets/ui"),
            (str(ROOT / "LICENSE"), ".")],
     hiddenimports=["PySide6.QtSvg"],
     excludes=["tkinter", "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.QtQml",

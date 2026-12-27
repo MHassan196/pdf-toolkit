@@ -4,17 +4,17 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QDialog, QGridLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QButtonGroup, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton,
+                               QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
 
 from .. import settings
 from . import theme
 from .tools import CATEGORIES, CATEGORY_TITLES, TOOLS, tools_for_file
-from .widgets import (CATEGORY_COLORS, DropZone, ElidedLabel, ToolCard, button, label, open_path, pick_files,
+from .widgets import (DropZone, ElidedLabel, ToolCard, button, hline, icon_tile, label, open_path, pick_files,
                       render_thumb)
 
-CARD_MIN = 250
-GAP = 12
+CARD_MIN = 230
+GAP = 16
 
 
 class CardGrid(QWidget):
@@ -84,84 +84,106 @@ class HomePage(QWidget):
         body.setObjectName("Page")
         scroll.setWidget(body)
         centre = QHBoxLayout(body)
-        centre.setContentsMargins(40, 28, 40, 36)
+        centre.setContentsMargins(44, 34, 44, 40)
         col = QWidget()
-        col.setMaximumWidth(1180)
+        col.setMaximumWidth(1160)
         centre.addWidget(col, 1)
         lay = QVBoxLayout(col)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(14)
+        lay.setSpacing(0)
 
-        title = label("What would you like to do?", "H1")
-        lay.addWidget(title)
-        lay.addWidget(label("Everything runs on this PC. Your files are never uploaded.", "Sub"))
+        lay.addWidget(label("FREE · OFFLINE · PRIVATE", "Eyebrow"))
         lay.addSpacing(6)
-        drop = DropZone("Drop a PDF, Word file or image here, or", "We’ll suggest the tools that fit", height=120)
+        lay.addWidget(label("Every PDF tool you need, on your PC", "Hero"))
+        lay.addSpacing(6)
+        lay.addWidget(label("Convert, organise, edit, sign and protect PDFs. Nothing is uploaded and nothing "
+                            "costs money.", "Sub", wrap=True))
+        lay.addSpacing(22)
+        drop = DropZone("Drop a PDF, Word file or image here, or", "We’ll suggest the tools that fit it",
+                        height=150)
         drop.files_dropped.connect(self._files_in)
         drop.browse.connect(lambda: self._files_in(pick_files(self, set().union(*(t.accepts for t in TOOLS)))))
         lay.addWidget(drop)
-        lay.addSpacing(10)
+        lay.addSpacing(30)
 
-        self.sections = []
-        for cat in CATEGORIES:
-            tools = [t for t in TOOLS if t.category == cat]
-            head = QHBoxLayout()
-            head.setSpacing(8)
-            dot = QLabel()
-            dot.setFixedSize(8, 8)
-            dot.setStyleSheet(f"background: {CATEGORY_COLORS[cat]}; border-radius: 4px;")
-            head.addWidget(dot)
-            head.addWidget(label(CATEGORY_TITLES[cat].upper(), "SectionTitle"))
-            head.addStretch(1)
-            head_w = QWidget()
-            head_w.setLayout(head)
-            head.setContentsMargins(2, 10, 0, 0)
-            cards = []
-            for t in tools:
-                c = ToolCard(t.icon, t.name, t.desc, t.category)
-                c.clicked.connect(lambda _=False, k=t.key: self.open_tool.emit(k, []))
-                c.tool = t
-                cards.append(c)
-            grid = CardGrid(cards)
-            lay.addWidget(head_w)
-            lay.addWidget(grid)
-            self.sections.append((head_w, grid, cards))
+        # category tabs over one grid of every tool
+        head = QHBoxLayout()
+        head.setContentsMargins(0, 0, 0, 0)
+        head.setSpacing(0)
+        self.tab_group = QButtonGroup(self)
+        self.tabs = {}
+        for key, text in [("all", "All tools")] + [(c, CATEGORY_TITLES[c]) for c in CATEGORIES]:
+            b = QPushButton(text.replace("&", "&&"))
+            b.setObjectName("Tab")
+            b.setCheckable(True)
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(lambda _=False, k=key: self._set_tab(k))
+            self.tab_group.addButton(b)
+            self.tabs[key] = b
+            head.addWidget(b)
+        head.addStretch(1)
+        lay.addLayout(head)
+        lay.addWidget(hline())
+        lay.addSpacing(18)
+        self.cards = []
+        for t in TOOLS:
+            c = ToolCard(t.icon, t.name, t.desc, t.category)
+            c.clicked.connect(lambda _=False, k=t.key: self.open_tool.emit(k, []))
+            c.tool = t
+            self.cards.append(c)
+        self.grid = CardGrid(self.cards)
+        lay.addWidget(self.grid)
         self.empty = label("No tools match your search.", "Muted")
         self.empty.hide()
         lay.addWidget(self.empty)
+        self.tab = "all"
+        self.query = ""
+        self.tabs["all"].setChecked(True)
+        # kept for callers that look at sections
+        self.sections = [(None, self.grid, self.cards)]
 
-        lay.addSpacing(14)
+        lay.addSpacing(34)
         rec_head = QHBoxLayout()
-        rec_head.setContentsMargins(2, 0, 0, 0)
-        rec_head.addWidget(label("RECENT FILES", "SectionTitle"))
+        rec_head.setContentsMargins(0, 0, 0, 0)
+        rec_head.addWidget(label("Recent files", "SectionTitle"))
         rec_head.addStretch(1)
         self.see_all = button("See all", "Link")
         self.see_all.clicked.connect(self.show_recent.emit)
         rec_head.addWidget(self.see_all)
         lay.addLayout(rec_head)
-        self.recent_box = QVBoxLayout()
+        lay.addSpacing(10)
+        box = QFrame()
+        box.setObjectName("Box")
+        self.recent_box = QVBoxLayout(box)
+        self.recent_box.setContentsMargins(8, 8, 8, 8)
         self.recent_box.setSpacing(0)
-        lay.addLayout(self.recent_box)
+        lay.addWidget(box)
         lay.addStretch(1)
 
-    # ---------------------------------------------------------------- search
+    # ---------------------------------------------------------------- tabs and search
+    def _set_tab(self, key: str):
+        self.tab = key
+        self.tabs[key].setChecked(True)
+        self._filter()
+
     def set_query(self, q: str):
-        q = q.strip().lower()
-        any_shown = False
-        for head, grid, cards in self.sections:
-            shown = [c for c in cards if not q or q in c.tool.name.lower() or q in c.tool.desc.lower()
-                     or q in c.tool.category.lower()]
-            grid.set_visible_cards(shown)
-            head.setVisible(bool(shown))
-            grid.setVisible(bool(shown))
-            any_shown |= bool(shown)
-        self.empty.setVisible(not any_shown)
+        self.query = q.strip().lower()
+        if self.query and self.tab != "all":
+            self._set_tab("all")
+            return
+        self._filter()
+
+    def _filter(self):
+        q = self.query
+        shown = [c for c in self.cards
+                 if (self.tab == "all" or c.tool.category == self.tab)
+                 and (not q or q in c.tool.name.lower() or q in c.tool.desc.lower() or q in c.tool.category.lower())]
+        self.grid.set_visible_cards(shown)
+        self.grid.setVisible(bool(shown))
+        self.empty.setVisible(not shown)
 
     def first_match(self) -> str | None:
-        for _, grid, _ in self.sections:
-            if grid.visible_cards and grid.isVisible():
-                return grid.visible_cards[0].tool.key
-        return None
+        return self.grid.visible_cards[0].tool.key if self.grid.visible_cards else None
 
     # ---------------------------------------------------------------- recent
     def refresh_recent(self):
@@ -172,9 +194,11 @@ class HomePage(QWidget):
         items = [i for i in settings.recent() if Path(i["path"]).exists()][:5]
         self.see_all.setVisible(bool(items))
         if not items:
-            self.recent_box.addWidget(label("Files you create will show up here.", "Muted"))
+            empty = label("Files you create will show up here.", "Muted")
+            empty.setContentsMargins(10, 12, 10, 12)
+            self.recent_box.addWidget(empty)
             return
-        for it in items:
+        for i, it in enumerate(items):
             self.recent_box.addWidget(recent_row(it))
 
     def showEvent(self, e):
@@ -214,7 +238,7 @@ class ToolChooser(QDialog):
         info.addStretch(1)
         name = Path(files[0]).name + (f"  + {len(files) - 1} more" if len(files) > 1 else "")
         n = ElidedLabel(name)
-        n.setStyleSheet("font-size: 15px; font-weight: 600;")
+        n.setStyleSheet(f"font-family: {theme.HEAD}; font-size: 16px; font-weight: 600;")
         info.addWidget(n)
         info.addWidget(label("What would you like to do with it?", "Sub"))
         info.addStretch(1)
@@ -223,7 +247,7 @@ class ToolChooser(QDialog):
         grid = QGridLayout()
         grid.setSpacing(10)
         for i, t in enumerate(tools):
-            c = ToolCard(t.icon, t.name, t.desc, t.category)
+            c = ToolCard(t.icon, t.name, t.desc, t.category, compact=True)
             c.clicked.connect(lambda _=False, k=t.key: self._pick(k))
             grid.addWidget(c, i // 2, i % 2)
         v.addLayout(grid)
@@ -248,9 +272,8 @@ def recent_row(it: dict) -> QWidget:
     ext = label((p.suffix.lstrip(".") or "DIR").upper()[:4])
     ext.setFixedSize(40, 40)
     ext.setAlignment(Qt.AlignCenter)
-    color = {"DOCX": "#6FA8FF", "PDF": theme.ACCENT_TEXT}.get(ext.text(), theme.SUB)
-    ext.setStyleSheet(f"background: {theme.RAISED}; color: {color}; border-radius: 8px; font-size: 10px; "
-                      "font-weight: 700;")
+    ext.setStyleSheet(f"background: {theme.ACCENT_SOFT}; color: {theme.ACCENT_TEXT}; border-radius: 9px; "
+                      "font-size: 10px; font-weight: 700;")
     col = QVBoxLayout()
     col.setSpacing(2)
     name = ElidedLabel(p.name)

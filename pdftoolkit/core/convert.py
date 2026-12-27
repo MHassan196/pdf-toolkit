@@ -93,9 +93,29 @@ def pdf_to_word(file: str, out: str, progress=None, pages: str | list[int] = "",
     return out, note[:1].upper() + note[1:]
 
 
+BUILT_IN_WORD = (".docx", ".docm", ".dotx")
+
+
 def office_to_pdf(file: str, out_dir: str, soffice: str | None, progress=None) -> str:
+    """LibreOffice when it's installed (most faithful); otherwise, or if it fails, the built-in
+    converter for Word files. Only older formats (.doc, .odt, .rtf) really need LibreOffice."""
+    from .docx_render import docx_to_pdf
+    src = Path(file)
+    builtin = src.suffix.lower() in BUILT_IN_WORD
     if not soffice:
-        raise PdfError("Word to PDF needs LibreOffice (free). Install it, then set its location in Settings.")
+        if builtin:
+            return docx_to_pdf(file, out_dir, progress)
+        raise PdfError(f"“{src.name}” is a {src.suffix} file: converting it needs LibreOffice (free). "
+                       "Save it as .docx in Word, or install LibreOffice and set it in Settings.")
+    try:
+        return _libreoffice_to_pdf(file, out_dir, soffice, progress)
+    except PdfError:
+        if builtin:
+            return docx_to_pdf(file, out_dir, progress)
+        raise
+
+
+def _libreoffice_to_pdf(file: str, out_dir: str, soffice: str, progress=None) -> str:
     src = Path(file)
     from ..paths import data_dir
     # a lasting LibreOffice profile: building a new one costs ~15 seconds on every conversion

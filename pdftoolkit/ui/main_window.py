@@ -1,10 +1,11 @@
-"""Main window: a slim top bar (brand, tool search, Recent, Settings) over the page stack."""
+"""Main window: a sidebar (brand, tool search, Home, Recent, every tool by category, Settings) beside the
+page stack."""
 from __future__ import annotations
 
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QAction, QKeySequence, QShortcut
-from PySide6.QtWidgets import (QButtonGroup, QHBoxLayout, QLineEdit, QMainWindow, QPushButton, QStackedWidget,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QButtonGroup, QHBoxLayout, QLineEdit, QMainWindow, QPushButton, QScrollArea,
+                               QStackedWidget, QVBoxLayout, QWidget)
 
 from .. import APP_NAME, settings
 from . import icons, theme
@@ -12,25 +13,25 @@ from .editor import EditorPage
 from .home import HomePage
 from .other_pages import RecentPage, SettingsPage
 from .tool_page import ResultPage, ToolPage
-from .tools import BY_KEY
+from .tools import BY_KEY, CATEGORIES, CATEGORY_TITLES, TOOLS
 from .watermark_page import WatermarkPage
-from .widgets import label
+from .widgets import hline, label
 
 
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle(APP_NAME)
-        self.setMinimumSize(1060, 660)
+        self.setMinimumSize(1100, 660)
         self.resize(1360, 860)
         central = QWidget()
         self.setCentralWidget(central)
-        v = QVBoxLayout(central)
-        v.setContentsMargins(0, 0, 0, 0)
-        v.setSpacing(0)
-        v.addWidget(self._top_bar())
+        h = QHBoxLayout(central)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(0)
+        h.addWidget(self._sidebar())
         self.stack = QStackedWidget()
-        v.addWidget(self.stack, 1)
+        h.addWidget(self.stack, 1)
 
         self.home = HomePage()
         self.home.open_tool.connect(self.open_tool)
@@ -51,63 +52,100 @@ class MainWindow(QMainWindow):
         self.tool_pages: dict[str, ToolPage] = {}
         self.go("home")
 
-    def _top_bar(self):
-        bar = QWidget()
-        bar.setObjectName("TopBar")
-        bar.setFixedHeight(56)
-        h = QHBoxLayout(bar)
-        h.setContentsMargins(20, 0, 16, 0)
-        h.setSpacing(8)
+    def _sidebar(self):
+        side = QWidget()
+        side.setObjectName("Sidebar")
+        side.setFixedWidth(248)
+        v = QVBoxLayout(side)
+        v.setContentsMargins(14, 18, 14, 14)
+        v.setSpacing(4)
+
         brand = QPushButton()
         brand.setObjectName("Ghost")
         brand.setCursor(Qt.PointingHandCursor)
-        brand.setToolTip("All tools")
+        brand.setToolTip("Home")
+        brand.setFixedHeight(44)
         bl = QHBoxLayout(brand)
-        bl.setContentsMargins(4, 0, 8, 0)
+        bl.setContentsMargins(6, 0, 6, 0)
         bl.setSpacing(10)
         logo = label()
-        logo.setFixedSize(26, 26)
-        logo.setPixmap(icons.pixmap("file", "white", 15, 2.4))
+        logo.setFixedSize(30, 30)
+        logo.setPixmap(icons.pixmap("file", "white", 16, 2.4))
         logo.setAlignment(Qt.AlignCenter)
-        logo.setStyleSheet(f"background: {theme.ACCENT}; border-radius: 7px;")
+        logo.setStyleSheet(f"background: {theme.ACCENT}; border-radius: 8px;")
         name = label(APP_NAME, "Brand")
         for w in (logo, name):
             w.setAttribute(Qt.WA_TransparentForMouseEvents)
             bl.addWidget(w)
-        brand.setMinimumWidth(170)
+        bl.addStretch(1)
         brand.clicked.connect(lambda: self.go("home"))
-        h.addWidget(brand)
-        h.addStretch(1)
+        v.addWidget(brand)
+        v.addSpacing(10)
 
         self.search = QLineEdit()
         self.search.setObjectName("Search")
-        self.search.setPlaceholderText("Search tools  (Ctrl+K)")
-        self.search.setFixedWidth(360)
+        self.search.setPlaceholderText("Search tools…   Ctrl+K")
         self.search.addAction(QAction(icons.icon("search", theme.MUTED, 16), "", self.search),
                               QLineEdit.LeadingPosition)
         self.search.setClearButtonEnabled(True)
         self.search.setAccessibleName("Search tools")
         self.search.textChanged.connect(self._search)
         self.search.returnPressed.connect(self._search_enter)
-        h.addWidget(self.search)
+        v.addWidget(self.search)
         QShortcut(QKeySequence("Ctrl+K"), self, activated=lambda: (self.search.setFocus(), self.search.selectAll()))
-        h.addStretch(1)
+        v.addSpacing(12)
 
         self.nav_group = QButtonGroup(self)
         self.nav = {}
-        for key, text, ic in (("home", "All tools", "home"), ("recent", "Recent", "clock"),
-                              ("settings", "Settings", "settings")):
+
+        def nav_button(key, text, ic):
             b = QPushButton(text)
-            b.setObjectName("TopNav")
+            b.setObjectName("Nav")
             b.setCheckable(True)
             b.setCursor(Qt.PointingHandCursor)
-            b.setIcon(icons.icon(ic, theme.SUB, 16, active=theme.TEXT))
-            b.setIconSize(QSize(16, 16))
-            b.clicked.connect(lambda _=False, k=key: self.go(k))
+            b.setIcon(icons.icon(ic, theme.SUB, 18, active=theme.ACCENT))
+            b.setIconSize(QSize(18, 18))
             self.nav_group.addButton(b)
             self.nav[key] = b
-            h.addWidget(b)
-        return bar
+            return b
+
+        for key, text, ic in (("home", "Home", "home"), ("recent", "Recent files", "clock")):
+            b = nav_button(key, text, ic)
+            b.clicked.connect(lambda _=False, k=key: self.go(k))
+            v.addWidget(b)
+
+        # every tool, grouped: one click away from anywhere
+        tools_box = QWidget()
+        tv = QVBoxLayout(tools_box)
+        tv.setContentsMargins(0, 0, 4, 0)
+        tv.setSpacing(2)
+        for cat in CATEGORIES:
+            tv.addSpacing(12)
+            tv.addWidget(label(CATEGORY_TITLES[cat].upper(), "NavGroup"))
+            tv.addSpacing(2)
+            for t in (t for t in TOOLS if t.category == cat):
+                b = nav_button("tool:" + t.key, t.name.replace("&", "&&"), t.icon)
+                b.setToolTip(t.desc)
+                b.clicked.connect(lambda _=False, k=t.key: self.open_tool(k, []))
+                tv.addWidget(b)
+        tv.addStretch(1)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setFrameShape(QScrollArea.NoFrame)
+        scroll.setWidget(tools_box)
+        v.addWidget(scroll, 1)
+
+        v.addWidget(hline())
+        v.addSpacing(6)
+        b = nav_button("settings", "Settings", "settings")
+        b.clicked.connect(lambda: self.go("settings"))
+        v.addWidget(b)
+        foot = label("Free · works offline · files stay on this PC", "Muted")
+        foot.setWordWrap(True)
+        foot.setContentsMargins(10, 6, 4, 0)
+        v.addWidget(foot)
+        return side
 
     # ---------------------------------------------------------------- navigation
     def _mark(self, key: str | None):
@@ -171,7 +209,7 @@ class MainWindow(QMainWindow):
             if files:
                 page.add_files(files)
             self.stack.setCurrentWidget(page)
-        self._mark(None)
+        self._mark("tool:" + key)
 
     def show_result(self, tool, outs, seconds):
         self.result.show_result(tool, outs, seconds)

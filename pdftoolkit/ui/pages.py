@@ -4,18 +4,22 @@ from __future__ import annotations
 from pathlib import Path
 
 import pymupdf
-from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QImage, QKeySequence, QPainter, QPainterPath, QPen, QShortcut, QTransform
+from PySide6.QtCore import QEvent, QItemSelectionModel, QPoint, QRect, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import (QColor, QFont, QImage, QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QShortcut,
+                           QTransform)
 from PySide6.QtWidgets import (QAbstractItemView, QDialog, QHBoxLayout, QLabel, QListView, QListWidget,
-                               QListWidgetItem, QSizePolicy, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget)
+                               QListWidgetItem, QSizePolicy, QStyle, QStyledItemDelegate, QStyleOptionViewItem,
+                               QVBoxLayout, QWidget)
 
 from ..core import IMAGE_EXT
 from . import theme
-from .widgets import button, label
+from .widgets import ReorderDrag, button, label
+from ..core.docx_render import WORD_PREVIEW_EXT, preview_doc
 
 THUMB_W, THUMB_H = 118, 152          # page picture area
 CELL_W, CELL_H = 150, 206             # whole card
-GROUP_COLORS = ["#F07A72", "#6FA8FF", "#5ED3A0", "#F2C14E", "#C792EA", "#4DD0E1", "#FF9E64", "#A3BE8C"]
+# split groups need telling apart: a calm set of hues at the same strength, indigo first
+GROUP_COLORS = ["#4F46E5", "#0E9384", "#DC6803", "#C11574", "#0086C9", "#7A5AF8", "#079455", "#B54708"]
 
 R_PAGE, R_ROT, R_CHECK, R_DEL, R_GROUP, R_CUT = range(Qt.UserRole + 1, Qt.UserRole + 7)
 
@@ -26,6 +30,8 @@ def open_doc(path: str) -> pymupdf.Document | None:
         if p.suffix.lower() in IMAGE_EXT:
             img = pymupdf.open(str(p))
             return pymupdf.open("pdf", img.convert_to_pdf())
+        if p.suffix.lower() in WORD_PREVIEW_EXT:
+            return preview_doc(str(p))
         doc = pymupdf.open("pdf", p.read_bytes())
         return None if doc.needs_pass else doc
     except Exception:
@@ -65,13 +71,13 @@ class PageDelegate(QStyledItemDelegate):
         # card
         path = QPainterPath()
         path.addRoundedRect(r, 10, 10)
-        bg = QColor(theme.RAISED if hover or selected else theme.SURFACE)
+        bg = QColor(theme.ACCENT_SOFT if selected else "#FAFBFC" if hover else theme.SURFACE)
         p.fillPath(path, bg)
         border = QColor(theme.BORDER)
         if g.mode == "select" and checked:
             border = QColor(theme.ACCENT)
         if selected:
-            border = QColor(theme.ACCENT_TEXT)
+            border = QColor(theme.ACCENT)
         if group is not None and g.mode == "split":
             border = QColor(GROUP_COLORS[group % len(GROUP_COLORS)])
         p.setPen(QPen(border, 2 if border.name() != QColor(theme.BORDER).name() else 1))
@@ -88,11 +94,11 @@ class PageDelegate(QStyledItemDelegate):
             w, h = img.width() * s, img.height() * s
             target = QRectF(area.x() + (area.width() - w) / 2, area.y() + (area.height() - h) / 2, w, h)
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor(0, 0, 0, 70))
-            p.drawRoundedRect(target.adjusted(1, 2, 1, 2), 2, 2)
+            p.setBrush(QColor(16, 24, 40, 28))
+            p.drawRoundedRect(target.adjusted(0, 2, 2, 3), 2, 2)
             p.drawImage(target, img)
             if deleted or (g.mode == "select" and not checked):
-                p.fillRect(target, QColor(15, 17, 21, 165))
+                p.fillRect(target, QColor(244, 246, 250, 170))
         else:
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(theme.SELECTED))
@@ -114,8 +120,8 @@ class PageDelegate(QStyledItemDelegate):
         # tick (select mode)
         if g.mode == "select":
             c = QRectF(r.right() - 30, r.y() + 8, 22, 22)
-            p.setPen(QPen(QColor("white" if checked else "#5C626C"), 1.5))
-            p.setBrush(QColor(theme.ACCENT) if checked else QColor(15, 17, 21, 200))
+            p.setPen(QPen(QColor("white" if checked else theme.BORDER_STRONG), 1.5))
+            p.setBrush(QColor(theme.ACCENT) if checked else QColor(255, 255, 255, 235))
             p.drawEllipse(c)
             if checked:
                 p.setPen(QPen(QColor("white"), 2.2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
@@ -124,7 +130,7 @@ class PageDelegate(QStyledItemDelegate):
         if deleted:
             badge = QRectF(r.x() + (r.width() - 70) / 2, area.center().y() - 12, 70, 24)
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor(theme.ACCENT))
+            p.setBrush(QColor(theme.DANGER))
             p.drawRoundedRect(badge, 12, 12)
             p.setPen(QColor("white"))
             p.drawText(badge, Qt.AlignCenter, "Removed")
@@ -135,7 +141,7 @@ class PageDelegate(QStyledItemDelegate):
         p.restore()
 
 
-class PageGrid(QListWidget):
+class PageGrid(ReorderDrag, QListWidget):
     """Thumbnails of every page. mode: view | select | split | organize."""
     changed = Signal()
     opened = Signal(int)        # page double-clicked (0-based)
@@ -160,12 +166,11 @@ class PageGrid(QListWidget):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
         self.verticalScrollBar().setSingleStep(24)
+        self.init_reorder(mode == "organize")
         if mode == "organize":
             self.setSelectionMode(QAbstractItemView.ExtendedSelection)
-            self.setMovement(QListView.Snap)
-            self.setDragDropMode(QAbstractItemView.InternalMove)
-            self.setDefaultDropAction(Qt.MoveAction)
-            self.model().rowsMoved.connect(lambda *_: self.changed.emit())
+            self.setMovement(QListView.Static)
+            self.setDragDropMode(QAbstractItemView.NoDragDrop)
         else:
             self.setSelectionMode(QAbstractItemView.NoSelection)
             self.setMovement(QListView.Static)
@@ -173,6 +178,9 @@ class PageGrid(QListWidget):
         self.itemDoubleClicked.connect(lambda it: self.opened.emit(it.data(R_PAGE)))
         if mode == "organize":
             QShortcut(QKeySequence.Delete, self, activated=self.toggle_delete)
+            QShortcut(QKeySequence("Ctrl+Left"), self, activated=lambda: self.move_selected(-1))
+            QShortcut(QKeySequence("Ctrl+Right"), self, activated=lambda: self.move_selected(1))
+            QShortcut(QKeySequence(Qt.Key_Escape), self, activated=self._cancel_drag)
 
     # ------------------------------------------------------------ loading
     def load(self, path: str) -> int:
@@ -194,7 +202,7 @@ class PageGrid(QListWidget):
             it.setToolTip(f"Page {i + 1}" + ("  ·  double-click to view larger" if self.mode != "organize" else ""))
             flags = Qt.ItemIsEnabled
             if self.mode == "organize":
-                flags |= Qt.ItemIsSelectable | Qt.ItemIsDragEnabled
+                flags |= Qt.ItemIsSelectable
             it.setFlags(flags)
             self.addItem(it)
         self._queue = list(range(self.doc.page_count))

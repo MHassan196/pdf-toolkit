@@ -26,7 +26,7 @@ from pdftoolkit.ui.main_window import MainWindow  # noqa: E402
 from pdftoolkit.ui.pages import R_CHECK, R_CUT, R_DEL  # noqa: E402
 
 app = QApplication(sys.argv[:1])
-app.setStyleSheet(theme.QSS)
+theme.setup(app)
 WORK = Path(tempfile.mkdtemp(prefix="pdftk_e2e_", dir=os.environ.get("TEMP")))
 OUT = WORK / "out"
 OUT.mkdir()

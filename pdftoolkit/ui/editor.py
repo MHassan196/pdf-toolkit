@@ -16,18 +16,54 @@ from . import icons, theme
 from .widgets import DropZone, Segmented, button, hline, label, pick_files
 
 TOOLS = [  # key, label, icon, hint shown in the status line
-    ("select", "Select", "cursor", "Click an annotation, drawing or highlight to select it. Press Delete to remove it."),
+    ("select", "Select", "cursor", "Click a picture to move or resize it, or click a drawing, highlight or shape and "
+                                   "press Delete to remove it."),
     ("edit_text", "Edit text", "text-cursor", "Click any text on the page to change it."),
-    ("add_text", "Add text", "text-plus", "Click where the new text should start."),
-    ("image", "Image", "image", "Click where the image should go."),
+    ("add_text", "Add text", "text-plus", "Click where the new text should go, then drag it into place."),
+    ("image", "Image", "image", "Click to add a picture, then drag it into place and pull a corner to resize."),
     ("draw", "Draw", "pen", "Drag to draw."),
     ("highlight", "Highlight", "highlight", "Drag over text to highlight it."),
     ("shape", "Shape", "square", "Drag to draw a rectangle."),
-    ("sign", "Sign", "sign", "Click where your signature should go."),
+    ("sign", "Sign", "sign", "Click to add your signature, then drag it into place and pull a corner to resize."),
     ("whiteout", "White-out", "eraser", "Drag over anything to cover and remove it."),
 ]
 SWATCHES = ["#1B1F27", "#6B7280", "#D13B34", "#2F6FDB", "#1F8A57", "#FFFFFF"]
 FONTS = [("helv", "hebo", "Helvetica"), ("tiro", "tibo", "Times"), ("cour", "cobo", "Courier")]
+PLACING_HINT = "Drag to move, pull a corner to resize. Press Enter or click outside to place it, Esc to cancel."
+HANDLE = 7          # corner handle size on screen (px)
+
+
+class Floating:
+    """A picture, signature or text box that can still be moved and resized before it goes into the page."""
+
+    def __init__(self, kind: str, rect: pymupdf.Rect, data: bytes = b"", text: str = "", size: float = 12,
+                 font: str = "helv", color=(0, 0, 0), lifted: bool = False):
+        self.kind = kind            # image | text
+        self.rect = pymupdf.Rect(rect)
+        self.data = data
+        self.text, self.size, self.font, self.color = text, size, font, color
+        self.lifted = lifted        # taken off the page (the page no longer has it until it's placed)
+        self.preview: QImage | None = None
+
+    def make_preview(self, zoom: float):
+        if self.kind == "image":
+            if self.preview is None:
+                self.preview = QImage.fromData(QByteArray(self.data))
+            return
+        # text: lay it out exactly as it will be written, on a transparent page
+        tmp = pymupdf.open()
+        pg = tmp.new_page(width=max(4, self.rect.width), height=max(4, self.rect.height))
+        pg.insert_text(pymupdf.Point(0, self.size * 0.82), self.text, fontsize=self.size, fontname=self.font,
+                       color=self.color)
+        z = max(1.0, zoom * 2)
+        pix = pg.get_pixmap(matrix=pymupdf.Matrix(z, z), alpha=True)
+        self.preview = QImage(pix.samples, pix.width, pix.height, pix.stride, QImage.Format_RGBA8888).copy()
+
+
+def text_box(text: str, size: float, font: str) -> tuple[float, float]:
+    lines = text.split("\n") or [""]
+    width = max(pymupdf.get_text_length(ln, fontname=font, fontsize=size) for ln in lines)
+    return width + 2, size * (1.2 * (len(lines) - 1) + 1.05)
 
 
 def rgb(hex_color: str):
@@ -54,7 +90,9 @@ class PageCanvas(QWidget):
         self.selected: QRectF | None = None
         self.hover: QRectF | None = None
         self.ink_color = QColor("#1B1F27")
+        self.floating: tuple[QImage | None, QRectF] | None = None
         self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.ClickFocus)      # so Enter / Esc / Delete reach the editor while placing
         self.setCursor(Qt.CrossCursor)
 
     def set_pixmap(self, pm: QPixmap):
@@ -66,14 +104,14 @@ class PageCanvas(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         p.drawPixmap(0, 0, self.pix)
-        blue = QColor("#4C8DFF")
+        blue = QColor(theme.ACCENT)
         if self.hover is not None:
-            p.setPen(QPen(QColor(76, 141, 255, 130), 1, Qt.DashLine))
-            p.setBrush(QColor(76, 141, 255, 18))
+            p.setPen(QPen(QColor(79, 70, 229, 130), 1, Qt.DashLine))
+            p.setBrush(QColor(79, 70, 229, 16))
             p.drawRect(self.hover)
         if self.selected is not None:
             p.setPen(QPen(blue, 1.5))
-            p.setBrush(QColor(76, 141, 255, 15))
+            p.setBrush(QColor(79, 70, 229, 14))
             p.drawRect(self.selected)
             p.setBrush(QColor("white"))
             for pt in (self.selected.topLeft(), self.selected.topRight(), self.selected.bottomLeft(),
@@ -81,8 +119,20 @@ class PageCanvas(QWidget):
                 p.drawRect(QRectF(pt.x() - 3, pt.y() - 3, 6, 6))
         if self.drag_rect is not None:
             p.setPen(QPen(blue, 1.2, Qt.DashLine))
-            p.setBrush(QColor(76, 141, 255, 30))
+            p.setBrush(QColor(79, 70, 229, 28))
             p.drawRect(self.drag_rect.normalized())
+        if self.floating is not None:
+            img, fr = self.floating
+            if img is not None and not img.isNull():
+                p.setRenderHint(QPainter.SmoothPixmapTransform)
+                p.drawImage(fr, img)
+            p.setPen(QPen(blue, 1.5, Qt.DashLine))
+            p.setBrush(Qt.NoBrush)
+            p.drawRect(fr)
+            p.setPen(QPen(blue, 1.5))
+            p.setBrush(QColor("white"))
+            for pt in (fr.topLeft(), fr.topRight(), fr.bottomLeft(), fr.bottomRight()):
+                p.drawEllipse(QRectF(pt.x() - HANDLE / 2 - 1, pt.y() - HANDLE / 2 - 1, HANDLE + 2, HANDLE + 2))
         if len(self.ink) > 1:
             path = QPainterPath(self.ink[0])
             for pt in self.ink[1:]:
@@ -211,7 +261,7 @@ class SignatureDialog(QDialog):
         self.preview = label()
         self.preview.setFixedSize(440, 110)
         self.preview.setAlignment(Qt.AlignCenter)
-        self.preview.setStyleSheet("background: white; color: #0E1A3A; border-radius: 6px;")
+        self.preview.setStyleSheet(f"background: white; color: #0E1A3A; border: 1px solid {theme.BORDER}; border-radius: 6px;")
         f = QFont("Segoe Script")
         f.setPixelSize(40)
         self.preview.setFont(f)
@@ -288,6 +338,9 @@ class EditorPage(QWidget):
         self.dirty = False
         self.start: QPointF | None = None
         self.selected_annot = None
+        self.float: Floating | None = None
+        self.fmode = None           # None | "move" | corner index 0..3 while dragging a floating item
+        self.fstart = None          # (press point, rect) when a move/resize began
         self.font_index = 0
         self.color = SWATCHES[0]
 
@@ -354,7 +407,8 @@ class EditorPage(QWidget):
         self.canvas.dragged.connect(self._drag)
         self.canvas.released.connect(self._release)
 
-        for seq, fn in (("Ctrl+S", self.save), ("Ctrl+Shift+S", self.save_as), ("Ctrl+Z", self.undo),
+        for seq, fn in (("Return", self._place), ("Enter", self._place), ("Escape", self._cancel_float),
+                        ("Ctrl+S", self.save), ("Ctrl+Shift+S", self.save_as), ("Ctrl+Z", self.undo),
                         ("Ctrl+Y", self.redo), ("Ctrl+Shift+Z", self.redo), ("Delete", self._delete_selected),
                         ("Ctrl+=", lambda: self._zoom(1.2)), ("Ctrl++", lambda: self._zoom(1.2)),
                         ("Ctrl+-", lambda: self._zoom(1 / 1.2)), ("PgDown", lambda: self._goto(self.cur + 1)),
@@ -402,7 +456,7 @@ class EditorPage(QWidget):
             b = QPushButton()
             b.setObjectName("Tool")
             b.setCheckable(True)
-            b.setIcon(icons.icon(ic, theme.SUB, 16, active="#F2F3F5"))
+            b.setIcon(icons.icon(ic, theme.SUB, 16, active=theme.ACCENT))
             b.setIconSize(QSize(16, 16))
             b.setToolTip(text)
             b.setAccessibleName(text)
@@ -413,8 +467,8 @@ class EditorPage(QWidget):
             self.tool_buttons[key] = b
         h.addWidget(tools)
         h.addStretch(1)
-        self.undo_btn = button("", "Ghost", "undo", "#C3C8D0", tip="Undo (Ctrl+Z)")
-        self.redo_btn = button("", "Ghost", "redo", "#C3C8D0", tip="Redo (Ctrl+Y)")
+        self.undo_btn = button("", "Ghost", "undo", theme.SUB, tip="Undo (Ctrl+Z)")
+        self.redo_btn = button("", "Ghost", "redo", theme.SUB, tip="Redo (Ctrl+Y)")
         self.undo_btn.clicked.connect(self.undo)
         self.redo_btn.clicked.connect(self.redo)
         h.addWidget(self.undo_btn)
@@ -440,12 +494,12 @@ class EditorPage(QWidget):
         h.addStretch(1)
         pill = QWidget()
         pill.setObjectName("Pill")
-        pill.setStyleSheet(f"#Pill {{ background: #1A1D23; border: 1px solid {theme.BORDER}; border-radius: 10px; }}")
+        pill.setStyleSheet(f"#Pill {{ background: {theme.SURFACE}; border: 1px solid {theme.BORDER}; border-radius: 10px; }}")
         ph = QHBoxLayout(pill)
         ph.setContentsMargins(4, 2, 10, 2)
         ph.setSpacing(4)
-        out = button("", "Ghost", "minus", "#C3C8D0", tip="Zoom out")
-        inn = button("", "Ghost", "plus", "#C3C8D0", tip="Zoom in")
+        out = button("", "Ghost", "minus", theme.SUB, tip="Zoom out")
+        inn = button("", "Ghost", "plus", theme.SUB, tip="Zoom in")
         fit = button("Fit", "Ghost", tip="Fit to width")
         out.clicked.connect(lambda: self._zoom(1 / 1.2))
         inn.clicked.connect(lambda: self._zoom(1.2))
@@ -483,7 +537,7 @@ class EditorPage(QWidget):
         v.addLayout(row)
         self.bold = button("Bold", tip="Bold")
         self.bold.setCheckable(True)
-        self.bold.setStyleSheet(f"QPushButton:checked {{ background: {theme.SELECTED}; color: white; }}")
+        self.bold.setStyleSheet(f"QPushButton:checked {{ background: {theme.ACCENT_SOFT}; color: {theme.ACCENT_TEXT}; border-color: {theme.ACCENT}; }}")
         v.addWidget(self.bold)
         v.addWidget(label("Colour", "FieldLabel"))
         sw = QHBoxLayout()
@@ -494,7 +548,7 @@ class EditorPage(QWidget):
             b.setCheckable(True)
             b.setFixedSize(24, 24)
             b.setAccessibleName(f"Colour {c}")
-            b.setStyleSheet(f"QPushButton {{ background: {c}; border: 1px solid #3A404A; border-radius: 12px; min-height: 0; padding: 0; }}"
+            b.setStyleSheet(f"QPushButton {{ background: {c}; border: 1px solid rgba(16,24,40,0.18); border-radius: 12px; min-height: 0; padding: 0; }}"
                             f"QPushButton:checked {{ border: 2px solid {theme.TEXT}; }}")
             b.setChecked(c == self.color)
             b.clicked.connect(lambda _=False, c=c: self._set_color(c))
@@ -554,6 +608,8 @@ class EditorPage(QWidget):
         self._update_buttons()
 
     def has_unsaved(self) -> bool:
+        if self.float is not None:
+            return True
         return bool(self.doc and self.dirty)
 
     def _confirm_discard(self) -> bool:
@@ -571,11 +627,13 @@ class EditorPage(QWidget):
     def save(self) -> bool:
         if not self.doc:
             return False
+        self._place()
         return self._write(self.path)
 
     def save_as(self) -> bool:
         if not self.doc:
             return False
+        self._place()
         target, _ = QFileDialog.getSaveFileName(self, "Save as", str(Path(self.path).with_name(Path(self.path).stem + "_edited.pdf")),
                                                 "PDF (*.pdf)")
         if not target:
@@ -616,11 +674,15 @@ class EditorPage(QWidget):
         self._render()
 
     def undo(self):
+        if self.float is not None:
+            self._cancel_float()
+            return
         if self.doc and self.undo_stack:
             self.redo_stack.append(self.doc.tobytes())
             self._restore(self.undo_stack.pop())
 
     def redo(self):
+        self._place()
         if self.doc and self.redo_stack:
             self.undo_stack.append(self.doc.tobytes())
             self._restore(self.redo_stack.pop())
@@ -639,6 +701,7 @@ class EditorPage(QWidget):
         pm = QPixmap.fromImage(img)
         pm.setDevicePixelRatio(ratio)
         self.canvas.set_pixmap(pm)
+        self._show_float()
         self.zoom_label.setText(f"{self.zoom * 100:.0f}%")
         self.page_label.setText(f"  Page {self.cur + 1} of {self.doc.page_count}")
         self._update_buttons()
@@ -669,6 +732,8 @@ class EditorPage(QWidget):
     def _goto(self, pno: int):
         if not self.doc or not (0 <= pno < self.doc.page_count):
             return
+        if pno != self.cur:
+            self._place()
         self.cur = pno
         self.canvas.selected = None
         self.selected_annot = None
@@ -714,6 +779,8 @@ class EditorPage(QWidget):
         self._set_tool(key)
 
     def _set_tool(self, key: str):
+        if self.doc is not None:
+            self._place()
         self.tool = key
         self.tool_buttons[key].setChecked(True)
         self.tool_name.setText(next(t[1] for t in TOOLS if t[0] == key))
@@ -757,6 +824,15 @@ class EditorPage(QWidget):
     def _press(self, pos: QPointF):
         if not self.doc:
             return
+        if self.float is not None:
+            hit = self._float_hit(pos)
+            if hit is not None:
+                self.fmode = hit
+                self.fstart = (pos, QRectF(self.canvas.floating[1]))
+                return
+            self._place()
+            if self.tool in ("image", "sign", "add_text", "select"):
+                return                  # a click outside just finishes placing
         p = self._to_pdf(pos)
         t = self.tool
         if t in ("draw", "highlight", "shape", "whiteout"):
@@ -767,6 +843,9 @@ class EditorPage(QWidget):
             a = self._annot_at(p)
             self.selected_annot = a.xref if a else None
             self.canvas.selected = self._to_view(a.rect) if a else None
+            if a is None and self._lift_image(p):
+                self.fmode = "move"
+                self.fstart = (pos, QRectF(self.canvas.floating[1]))
             self.canvas.update()
         elif t == "edit_text":
             self._edit_text(p)
@@ -780,6 +859,20 @@ class EditorPage(QWidget):
     def _drag(self, pos: QPointF):
         if not self.doc:
             return
+        if self.float is not None:
+            if self.fmode is not None:
+                self._float_drag(pos)
+                return
+            hit = self._float_hit(pos)
+            self.canvas.setCursor(Qt.SizeAllCursor if hit == "move" else
+                                  Qt.SizeFDiagCursor if hit in (0, 3) else Qt.SizeBDiagCursor if hit in (1, 2) else
+                                  self._tool_cursor())
+            if hit is None and self.start is None:
+                return
+        elif self.tool == "select":
+            # show which pictures can be picked up
+            over = self._image_at(self._to_pdf(pos)) is not None and self._annot_at(self._to_pdf(pos)) is None
+            self.canvas.setCursor(Qt.OpenHandCursor if over else Qt.ArrowCursor)
         if self.start is None:
             if self.tool == "edit_text":
                 span = self._span_at(self._to_pdf(pos))
@@ -793,6 +886,15 @@ class EditorPage(QWidget):
         self.canvas.update()
 
     def _release(self, pos: QPointF):
+        if self.fmode is not None:
+            self.fmode = None
+            self.fstart = None
+            if self.float is not None:
+                self.float.rect = self._view_to_pdf_rect(self.canvas.floating[1])
+                if self.float.kind == "text":
+                    self.float.make_preview(self.zoom)
+                self._show_float()
+            return
         if not self.doc or self.start is None:
             return
         t = self.tool
@@ -867,12 +969,10 @@ class EditorPage(QWidget):
         dlg = TextDialog("Add text", "", self)
         if dlg.exec() != QDialog.Accepted or not dlg.text().strip():
             return
-        page = self._page()
-        self._snapshot()
         size = self.size_box.value()
-        page.insert_text(pymupdf.Point(p.x, p.y + size * 0.8), dlg.text(), fontsize=size, fontname=self._font(),
-                         color=rgb(self.color), rotate=page.rotation)
-        self._changed()
+        w, h = text_box(dlg.text(), size, self._font())
+        self._start_float(Floating("text", pymupdf.Rect(p.x, p.y, p.x + w, p.y + h), text=dlg.text(), size=size,
+                                   font=self._font(), color=rgb(self.color)))
 
     def _add_image(self, p):
         f, _ = QFileDialog.getOpenFileName(self, "Choose an image", "", "Images (*.png *.jpg *.jpeg *.bmp *.gif *.webp)")
@@ -883,9 +983,13 @@ class EditorPage(QWidget):
             return
         w = min(220, self._page().rect.width / 2)
         h = w * img.height() / img.width()
-        self._snapshot()
-        self._page().insert_image(pymupdf.Rect(p.x, p.y, p.x + w, p.y + h), filename=f)
-        self._changed()
+        data = Path(f).read_bytes()
+        if Path(f).suffix.lower() in (".gif", ".webp", ".bmp"):      # not every viewer reads these in a PDF
+            buf = QBuffer()
+            buf.open(QIODevice.WriteOnly)
+            img.save(buf, "PNG")
+            data = bytes(buf.data())
+        self._start_float(Floating("image", pymupdf.Rect(p.x - w / 2, p.y - h / 2, p.x + w / 2, p.y + h / 2), data=data))
 
     def _add_signature(self, p):
         dlg = SignatureDialog(self)
@@ -897,11 +1001,16 @@ class EditorPage(QWidget):
         img = QImage.fromData(QByteArray(data))
         w = 160
         h = w * img.height() / max(1, img.width())
-        self._snapshot()
-        self._page().insert_image(pymupdf.Rect(p.x, p.y - h / 2, p.x + w, p.y + h / 2), stream=data)
-        self._changed()
+        self._start_float(Floating("image", pymupdf.Rect(p.x - w / 2, p.y - h / 2, p.x + w / 2, p.y + h / 2), data=data))
 
     def _delete_selected(self):
+        if self.float is not None:
+            lifted = self.float.lifted
+            self.float = None
+            self._show_float()
+            if lifted:              # it was already taken off the page: leaving it off deletes it
+                self._changed()
+            return
         if not self.doc or self.selected_annot is None:
             return
         page = self._page()
@@ -913,6 +1022,164 @@ class EditorPage(QWidget):
         self.selected_annot = None
         self.canvas.selected = None
         self._changed()
+
+    # ---------------------------------------------------------------- floating pictures and text
+
+    def _tool_cursor(self):
+        return (Qt.ArrowCursor if self.tool == "select" else
+                Qt.IBeamCursor if self.tool in ("edit_text", "add_text") else Qt.CrossCursor)
+
+    def _view_to_pdf_rect(self, r: QRectF) -> pymupdf.Rect:
+        a, b = self._to_pdf(r.topLeft()), self._to_pdf(r.bottomRight())
+        return pymupdf.Rect(a, b).normalize()
+
+    def _start_float(self, f: Floating):
+        # keep it on the page
+        page = self._page().rect
+        r = f.rect
+        dx = max(0, page.x0 - r.x0) - max(0, r.x1 - page.x1)
+        dy = max(0, page.y0 - r.y0) - max(0, r.y1 - page.y1)
+        f.rect = pymupdf.Rect(r.x0 + dx, r.y0 + dy, r.x1 + dx, r.y1 + dy)
+        f.make_preview(self.zoom)
+        self.float = f
+        self.selected_annot = None
+        self.canvas.selected = None
+        self._show_float()
+        self.canvas.setFocus()
+        self.hint.setText(PLACING_HINT)
+
+    def _show_float(self):
+        if self.float is None:
+            self.canvas.floating = None
+            self.canvas.setCursor(self._tool_cursor())
+        else:
+            self.canvas.floating = (self.float.preview, self._to_view(self.float.rect))
+        self.canvas.update()
+
+    def _float_hit(self, pos: QPointF):
+        if self.canvas.floating is None:
+            return None
+        r = self.canvas.floating[1]
+        for i, c in enumerate((r.topLeft(), r.topRight(), r.bottomLeft(), r.bottomRight())):
+            if abs(pos.x() - c.x()) <= HANDLE + 3 and abs(pos.y() - c.y()) <= HANDLE + 3:
+                return i
+        return "move" if r.adjusted(-2, -2, 2, 2).contains(pos) else None
+
+    def _float_drag(self, pos: QPointF):
+        start, r0 = self.fstart
+        bounds = QRectF(0, 0, self.canvas.width(), self.canvas.height())
+        if self.fmode == "move":
+            d = pos - start
+            r = r0.translated(d)
+            # stay on the page
+            r.moveLeft(min(max(r.left(), bounds.left() - r.width() * 0.5), bounds.right() - r.width() * 0.5))
+            r.moveTop(min(max(r.top(), bounds.top() - r.height() * 0.5), bounds.bottom() - r.height() * 0.5))
+        else:
+            # resize from the dragged corner; the opposite corner stays put; keep the proportions
+            corners = (r0.topLeft(), r0.topRight(), r0.bottomLeft(), r0.bottomRight())
+            anchor = corners[3 - self.fmode]
+            ratio = r0.width() / max(1.0, r0.height())
+            w = max(16.0, abs(pos.x() - anchor.x()))
+            h = max(10.0, abs(pos.y() - anchor.y()))
+            if w / h > ratio:
+                w = h * ratio
+            else:
+                h = w / ratio
+            x0 = anchor.x() - w if pos.x() < anchor.x() else anchor.x()
+            y0 = anchor.y() - h if pos.y() < anchor.y() else anchor.y()
+            r = QRectF(x0, y0, w, h)
+            if self.float.kind == "text":
+                base = self.float
+                base_h = self._to_view(base.rect).height()
+                scale = h / max(1.0, base_h)
+                base_size = base.size
+                base.size = max(4.0, base_size * scale)
+                base.make_preview(self.zoom)
+                base.size = base_size
+        self.canvas.floating = (self.float.preview, r)
+        self.canvas.update()
+
+    def _place(self):
+        """Write the floating picture or text into the page."""
+        f = self.float
+        if f is None or self.doc is None:
+            return
+        self.float = None
+        self._show_float()
+        page = self._page()
+        if not f.lifted:
+            self._snapshot()
+        if f.kind == "image":
+            page.insert_image(f.rect, stream=f.data, keep_proportion=False)
+        else:
+            # the text box may have been resized: its height sets the font size
+            w0, h0 = text_box(f.text, f.size, f.font)
+            size = f.size * (f.rect.height / max(1.0, h0))
+            page.insert_text(pymupdf.Point(f.rect.x0, f.rect.y0 + size * 0.82), f.text, fontsize=size,
+                             fontname=f.font, color=f.color, rotate=page.rotation)
+        self._set_hint()
+        self._changed()
+
+    def _cancel_float(self):
+        f = self.float
+        if f is None:
+            return
+        self.float = None
+        self._show_float()
+        if f.lifted and self.undo_stack:
+            self.doc = pymupdf.open("pdf", self.undo_stack.pop())     # put the picture back where it was
+            self._rebuild_thumbs()
+            self._render()
+        self._set_hint()
+
+    def _set_hint(self):
+        self.hint.setText(next(t[3] for t in TOOLS if t[0] == self.tool))
+
+    def _image_at(self, p: pymupdf.Point):
+        """A picture on the page under the point that can be picked up (upright, used only here)."""
+        page = self._page()
+        try:
+            infos = page.get_image_info(xrefs=True)
+        except Exception:
+            return None
+        for info in reversed(infos):            # topmost first
+            xref = info.get("xref") or 0
+            bbox = pymupdf.Rect(info["bbox"])
+            t = info.get("transform") or (1, 0, 0, 1, 0, 0)
+            if xref <= 0 or not bbox.contains(p) or abs(t[1]) > 1e-3 or abs(t[2]) > 1e-3:
+                continue
+            if (info.get("width") or 0) <= 1 and (info.get("height") or 0) <= 1:
+                continue                         # what's left of a picture that was taken off
+            if bbox.width >= page.rect.width * 0.95 and bbox.height >= page.rect.height * 0.95:
+                continue                         # a scanned page, not a picture on it
+            if sum(1 for i in infos if i.get("xref") == xref) != 1:
+                continue
+            if any(xref in (im[0] for im in self.doc[k].get_images(full=True))
+                   for k in range(self.doc.page_count) if k != self.cur):
+                continue
+            return xref, bbox
+        return None
+
+    def _lift_image(self, p: pymupdf.Point) -> bool:
+        found = self._image_at(p)
+        if found is None:
+            return False
+        xref, bbox = found
+        try:
+            pix = pymupdf.Pixmap(self.doc, xref)
+            smask = self.doc.extract_image(xref).get("smask") or 0
+            if pix.colorspace and pix.colorspace.n not in (1, 3):
+                pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
+            if smask:
+                pix = pymupdf.Pixmap(pix, pymupdf.Pixmap(self.doc, smask))
+            data = pix.tobytes("png")
+        except Exception:
+            return False
+        self._snapshot()
+        self._page().delete_image(xref)
+        self._render()
+        self._start_float(Floating("image", bbox, data=data, lifted=True))
+        return True
 
     # ---------------------------------------------------------------- page actions
 

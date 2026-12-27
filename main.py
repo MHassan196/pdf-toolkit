@@ -78,10 +78,7 @@ def main():
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     app.setOrganizationName(APP_ORG)
-    app.setStyle("Fusion")
-    app.setPalette(theme.palette())
-    app.setFont(QFont("Segoe UI", 10))
-    app.setStyleSheet(theme.QSS)
+    theme.setup(app)
     ico = app_dir() / "assets" / "icon.ico"
     if ico.exists():
         app.setWindowIcon(QIcon(str(ico)))

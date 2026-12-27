@@ -6,14 +6,15 @@ import subprocess
 from pathlib import Path
 
 import pymupdf
-from PySide6.QtCore import QPoint, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QIcon, QImage, QPainter, QPainterPath, QPixmap
+from PySide6.QtCore import QItemSelectionModel, QPoint, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (QAbstractButton, QButtonGroup, QFileDialog, QFrame, QHBoxLayout, QLabel,
                                QListView, QListWidget, QListWidgetItem, QPushButton, QSizePolicy, QVBoxLayout,
                                QWidget)
 
 from ..core import IMAGE_EXT, OFFICE_EXT
 from . import icons, theme
+from ..core.docx_render import WORD_PREVIEW_EXT, preview_doc
 
 
 # ------------------------------------------------------------------ helpers
@@ -32,12 +33,15 @@ def hline() -> QFrame:
     return f
 
 
-def button(text: str = "", name: str | None = None, icon: str | None = None, color: str = theme.TEXT_SOFT,
+def button(text: str = "", name: str | None = None, icon: str | None = None, color: str | None = None,
            tip: str | None = None) -> QPushButton:
     b = QPushButton(text)
     if name:
         b.setObjectName(name)
     if icon:
+        if color is None:
+            color = "white" if name in ("Primary", "PrimarySmall") else theme.DANGER if name == "Danger" \
+                else theme.TEXT_SOFT
         b.setIcon(icons.icon(icon, color, 16))
         b.setIconSize(QSize(16, 16))
     if tip:
@@ -88,16 +92,16 @@ def render_thumb(path: str, w: int = 130, h: int = 165) -> QPixmap:
     p.setRenderHint(QPainter.SmoothPixmapTransform)
     path_ = QPainterPath()
     path_.addRoundedRect(QRectF(0, 0, w, h), 7, 7)
-    p.fillPath(path_, QColor(theme.RAISED))
+    p.fillPath(path_, QColor(theme.CANVAS))
     ext = Path(path).suffix.lower()
     img = None
     pad = min(24, int(w * 0.16))
     try:
         if ext in IMAGE_EXT:
             img = QImage(path)
-        elif ext == ".pdf":
-            doc = pymupdf.open("pdf", Path(path).read_bytes())
-            if not doc.needs_pass and doc.page_count:
+        elif ext == ".pdf" or ext in WORD_PREVIEW_EXT:
+            doc = pymupdf.open("pdf", Path(path).read_bytes()) if ext == ".pdf" else preview_doc(path)
+            if doc is not None and not doc.needs_pass and doc.page_count:
                 page = doc[0]
                 zoom = min((w - pad) * 2 / page.rect.width, (h - pad) * 2 / page.rect.height)
                 pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False)
@@ -147,13 +151,13 @@ class Toggle(QAbstractButton):
         tw, th = 34, 20
         x, y = self.width() - tw, (self.height() - th) / 2
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor(theme.ACCENT if self.isChecked() else "#2E333C"))
+        p.setBrush(QColor(theme.ACCENT if self.isChecked() else "#D0D5DD"))
         p.drawRoundedRect(QRectF(x, y, tw, th), 10, 10)
         p.setBrush(QColor("white"))
         kx = x + (17 if self.isChecked() else 3)
         p.drawEllipse(QRectF(kx, y + 3, 14, 14))
         if self.hasFocus():
-            p.setPen(QColor("#565D69"))
+            p.setPen(QColor(theme.ACCENT))
             p.setBrush(Qt.NoBrush)
             p.drawRoundedRect(QRectF(x - 2, y - 2, tw + 4, th + 4), 12, 12)
 
@@ -256,20 +260,27 @@ class DropZone(QFrame):
         self.setObjectName("DropZone")
         self.setAcceptDrops(True)
         self.setMinimumHeight(height)
-        lay = QHBoxLayout(self) if not sub else QVBoxLayout(self)
+        self.setCursor(Qt.PointingHandCursor)
+        big = bool(sub) and height >= 150
+        lay = QVBoxLayout(self) if sub else QHBoxLayout(self)
         lay.setAlignment(Qt.AlignCenter)
-        lay.setSpacing(12)
+        lay.setSpacing(10 if sub else 12)
         ic = QLabel()
-        ic.setPixmap(icons.pixmap("upload", theme.SUB, 26 if sub else 22))
+        size = 52 if big else 40
+        ic.setFixedSize(size, size)
         ic.setAlignment(Qt.AlignCenter)
-        lay.addWidget(ic)
+        ic.setPixmap(icons.pixmap("upload", theme.ACCENT, 24 if big else 20, 2.0))
+        ic.setStyleSheet(f"background: {theme.ACCENT_SOFT}; border-radius: {size // 2}px;")
+        lay.addWidget(ic, 0, Qt.AlignCenter)
         row = QHBoxLayout()
-        row.setSpacing(6)
+        row.setSpacing(5)
         row.setAlignment(Qt.AlignCenter)
         t = label(text, "Sub")
-        t.setStyleSheet(f"font-size: 14px; color: {theme.TEXT_SOFT};")
+        t.setStyleSheet(f"font-family: {theme.HEAD}; font-size: {15 if big else 14}px; font-weight: 500; "
+                        f"color: {theme.TEXT};")
         row.addWidget(t)
         link = button("browse", "Link")
+        link.setStyleSheet(f"font-family: {theme.HEAD}; font-size: {15 if big else 14}px;")
         link.clicked.connect(self.browse.emit)
         row.addWidget(link)
         lay.addLayout(row)
@@ -303,8 +314,8 @@ class DropZone(QFrame):
 
 # ------------------------------------------------------------------ tool card
 
-CATEGORY_COLORS = {"Convert": "#6FA8FF", "Organize": "#5ED3A0", "Edit & sign": "#C792EA",
-                   "Watermark": "#4DD0E1", "Security": "#F2C14E", "OCR": "#F07A72"}
+# one accent for every category: colour means "you can act on this", not "which group"
+CATEGORY_COLORS = {c: theme.ACCENT for c in ("Convert", "Organize", "Edit & sign", "Watermark", "Security", "OCR")}
 
 
 class ElidedLabel(QLabel):
@@ -332,49 +343,249 @@ class ElidedLabel(QLabel):
         QLabel.setText(self, self.fontMetrics().elidedText(self._full, Qt.ElideRight, max(10, self.width())))
 
 
-def icon_tile(icon_name: str, color: str, size: int = 40, icon_size: int = 20) -> QLabel:
+def icon_tile(icon_name: str, color: str = theme.ACCENT, size: int = 40, icon_size: int = 20) -> QLabel:
     tile = QLabel()
     tile.setFixedSize(size, size)
     tile.setAlignment(Qt.AlignCenter)
-    tile.setPixmap(icons.pixmap(icon_name, color, icon_size, 2.0))
-    c = QColor(color)
-    tile.setStyleSheet(f"background: rgba({c.red()},{c.green()},{c.blue()},0.13); border-radius: {size // 4}px;")
+    tile.setPixmap(icons.pixmap(icon_name, theme.ACCENT, icon_size, 1.9))
+    tile.setStyleSheet(f"background: {theme.ACCENT_SOFT}; border-radius: {size // 4}px;")
     return tile
 
 
 class ToolCard(QPushButton):
-    def __init__(self, icon_name: str, title: str, desc: str, category: str = "", parent=None):
+    """A tool on the home grid: icon tile, name and a one-line description, stacked."""
+
+    def __init__(self, icon_name: str, title: str, desc: str, category: str = "", compact: bool = False,
+                 parent=None):
         super().__init__(parent)
         self.setObjectName("Card")
         self.setCursor(Qt.PointingHandCursor)
-        self.setFixedHeight(76)
-        self.setMinimumWidth(220)
+        self.setFixedHeight(76 if compact else 122)
+        self.setMinimumWidth(200)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.setAccessibleName(f"{title}: {desc}")
         self.setToolTip(desc)
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(16, 0, 14, 0)
-        lay.setSpacing(14)
-        ic = icon_tile(icon_name, CATEGORY_COLORS.get(category, theme.ACCENT_TEXT))
-        lay.addWidget(ic)
-        col = QVBoxLayout()
-        col.setSpacing(3)
-        col.setContentsMargins(0, 0, 0, 0)
+        ic = icon_tile(icon_name, size=40 if not compact else 38)
         t = ElidedLabel(title)
-        t.setStyleSheet("font-size: 14px; font-weight: 600;")
-        d = ElidedLabel(desc, "Desc")
-        col.addStretch(1)
-        col.addWidget(t)
-        col.addWidget(d)
-        col.addStretch(1)
-        lay.addLayout(col, 1)
+        t.setStyleSheet(f"font-family: {theme.HEAD}; font-size: 14px; font-weight: 600; color: {theme.TEXT};")
+        d = QLabel(desc) if not compact else ElidedLabel(desc, "Desc")
+        d.setObjectName("Desc")
+        if not compact:
+            d.setWordWrap(True)
+            d.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+        if compact:
+            lay = QHBoxLayout(self)
+            lay.setContentsMargins(14, 0, 14, 0)
+            lay.setSpacing(12)
+            lay.addWidget(ic)
+            col = QVBoxLayout()
+            col.setSpacing(2)
+            col.addStretch(1)
+            col.addWidget(t)
+            col.addWidget(d)
+            col.addStretch(1)
+            lay.addLayout(col, 1)
+        else:
+            lay = QVBoxLayout(self)
+            lay.setContentsMargins(18, 16, 18, 12)
+            lay.setSpacing(0)
+            lay.addWidget(ic)
+            lay.addSpacing(12)
+            lay.addWidget(t)
+            lay.addSpacing(3)
+            lay.addWidget(d, 1)
         for w in (ic, t, d):
             w.setAttribute(Qt.WA_TransparentForMouseEvents)
 
 
+# ------------------------------------------------------------------ drag to reorder
+
+class ReorderDrag:
+    """Smooth drag-to-reorder for icon-mode list widgets. Qt's own InternalMove in icon mode snaps cards
+    about and drops them in odd places; this keeps the cards in their grid, shows the dragged card under
+    the cursor, marks the drop point with a bar, scrolls near the edges and moves on release."""
+
+    def init_reorder(self, enabled: bool):
+        self._reorder = enabled
+        self._press = None          # (pos, row) of a press that may become a drag
+        self._drag_rows: list[int] = []
+        self._drag_pos = None
+        self._drop_at = None        # insertion index while dragging
+        self._ghost = None
+        self._scroll = QTimer(self, interval=16, timeout=self._autoscroll)
+        if enabled:
+            self.setMovement(QListView.Static)
+
+    def mousePressEvent(self, e):
+        it = self.itemAt(e.position().toPoint())
+        if self._reorder and it is not None and e.button() == Qt.LeftButton:
+            self._press = (e.position().toPoint(), self.row(it))
+            # pressing on an item that's already part of a selection keeps the selection, so several
+            # can be dragged together; a plain click without dragging selects just that one
+            if it.isSelected() and not (e.modifiers() & (Qt.ControlModifier | Qt.ShiftModifier)):
+                return
+        super().mousePressEvent(e)
+
+    def mouseMoveEvent(self, e):
+        if not self._reorder or self._press is None or not (e.buttons() & Qt.LeftButton):
+            return super().mouseMoveEvent(e)
+        pos = e.position().toPoint()
+        if not self._drag_rows:
+            if (pos - self._press[0]).manhattanLength() < 8:
+                return
+            row = self._press[1]
+            if not self.item(row).isSelected():
+                self.clearSelection()
+                self.item(row).setSelected(True)
+            self._drag_rows = sorted(self.row(i) for i in self.selectedItems())
+            self._ghost = self._make_ghost(row, len(self._drag_rows))
+            self.setCursor(Qt.ClosedHandCursor)
+            self._scroll.start()
+        self._drag_pos = pos
+        self._drop_at = self._insert_index(pos)
+        self.viewport().update()
+
+    def mouseReleaseEvent(self, e):
+        if self._reorder and self._drag_rows:
+            target, rows = self._drop_at, self._drag_rows
+            self._end_drag()
+            if target is not None:
+                self._move_rows(rows, target)
+            return
+        if self._reorder and self._press is not None and e.button() == Qt.LeftButton:
+            it = self.item(self._press[1])
+            if it is not None and it.isSelected() and not (e.modifiers() & (Qt.ControlModifier | Qt.ShiftModifier)):
+                self.clearSelection()           # a click (not a drag) on a selected item selects only it
+                it.setSelected(True)
+                self.setCurrentItem(it)
+        self._press = None
+        super().mouseReleaseEvent(e)
+
+    def _end_drag(self):
+        self._press = None
+        self._drag_rows = []
+        self._drag_pos = None
+        self._drop_at = None
+        self._ghost = None
+        self._scroll.stop()
+        self.unsetCursor()
+        self.viewport().update()
+
+    def _cancel_drag(self):
+        if self._drag_rows:
+            self._end_drag()
+
+    def _insert_index(self, pos) -> int:
+        """Before the card under the cursor, or after it when the cursor is on its right half. Between
+        rows, the nearest card on that row decides."""
+        n = self.count()
+        if not n:
+            return 0
+        best, best_d = None, None
+        for i in range(n):
+            r = self.visualItemRect(self.item(i))
+            if r.top() - 4 <= pos.y() <= r.bottom() + 4:
+                d = 0 if r.left() <= pos.x() <= r.right() else min(abs(pos.x() - r.left()), abs(pos.x() - r.right()))
+                if best_d is None or d < best_d:
+                    best, best_d = i, d
+        if best is None:                      # above the first row or below the last
+            first = self.visualItemRect(self.item(0))
+            return 0 if pos.y() < first.top() else n
+        r = self.visualItemRect(self.item(best))
+        return best + (1 if pos.x() > r.center().x() else 0)
+
+    def _move_rows(self, rows: list[int], target: int):
+        if not rows:
+            return
+        if rows == list(range(rows[0], rows[0] + len(rows))) and rows[0] <= target <= rows[-1] + 1:
+            return                            # dropped right where it already is
+        before = sum(1 for r in rows if r < target)
+        items = [self.takeItem(r) for r in sorted(rows, reverse=True)][::-1]
+        at = target - before
+        for k, it in enumerate(items):
+            self.insertItem(at + k, it)
+        self.clearSelection()
+        for it in items:
+            it.setSelected(True)
+        self.setCurrentItem(items[0], QItemSelectionModel.NoUpdate)
+        self.scrollToItem(items[0])
+        self.viewport().update()
+        self.changed.emit()
+
+    def move_selected(self, step: int):
+        rows = sorted(self.row(i) for i in self.selectedItems())
+        if not rows:
+            return
+        target = rows[0] - 1 if step < 0 else rows[-1] + 2
+        if 0 <= target <= self.count():
+            self._move_rows(rows, target)
+
+    def _autoscroll(self):
+        if self._drag_pos is None:
+            return
+        y, h = self._drag_pos.y(), self.viewport().height()
+        edge = 56
+        speed = -((edge - y) / edge) * 18 if y < edge else ((y - (h - edge)) / edge) * 18 if y > h - edge else 0
+        if speed:
+            sb = self.verticalScrollBar()
+            sb.setValue(sb.value() + int(speed))
+            self._drop_at = self._insert_index(self._drag_pos)
+            self.viewport().update()
+
+    def _make_ghost(self, row: int, count: int) -> QPixmap:
+        """A picture of the card that follows the cursor (with a count when several move)."""
+        pm = self.viewport().grab(self.visualItemRect(self.item(row)))
+        if count > 1:
+            p = QPainter(pm)
+            p.setRenderHint(QPainter.Antialiasing)
+            w = pm.width() / pm.devicePixelRatio()
+            badge = QRectF(w - 40, 4, 32, 24)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(theme.ACCENT))
+            p.drawRoundedRect(badge, 12, 12)
+            f = QFont(self.font())
+            f.setPixelSize(12)
+            f.setBold(True)
+            p.setFont(f)
+            p.setPen(QColor("white"))
+            p.drawText(badge, Qt.AlignCenter, str(count))
+            p.end()
+        return pm
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        if not self._drag_rows or self._drag_pos is None:
+            return
+        p = QPainter(self.viewport())
+        p.setRenderHint(QPainter.Antialiasing)
+        # the dragged cards leave a dashed outline behind
+        for r_ in self._drag_rows:
+            r = QRectF(self.visualItemRect(self.item(r_))).adjusted(6, 6, -6, -6)
+            p.setPen(QPen(QColor(theme.BORDER_STRONG), 1.4, Qt.DashLine))
+            p.setBrush(QColor(theme.CANVAS))
+            p.drawRoundedRect(r, 10, 10)
+        if self._drop_at is not None and self.count():
+            if self._drop_at < self.count():
+                r = self.visualItemRect(self.item(self._drop_at))
+                x = r.left() + 2
+            else:
+                r = self.visualItemRect(self.item(self.count() - 1))
+                x = r.right() - 2
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(theme.ACCENT))
+            p.drawRoundedRect(QRectF(x - 2, r.top() + 10, 4, r.height() - 20), 2, 2)
+            p.drawEllipse(QRectF(x - 5, r.top() + 4, 10, 10))
+            p.drawEllipse(QRectF(x - 5, r.bottom() - 14, 10, 10))
+        if self._ghost is not None:
+            gw = self._ghost.width() / self._ghost.devicePixelRatio()
+            p.setOpacity(0.9)
+            p.drawPixmap(QPoint(int(self._drag_pos.x() - gw / 2), self._drag_pos.y() - 40), self._ghost)
+        p.end()
+
+
 # ------------------------------------------------------------------ file grid
 
-class FileGrid(QListWidget):
+class FileGrid(ReorderDrag, QListWidget):
     """Card grid of files. Drag cards to reorder; drop files from Explorer to add them."""
     files_dropped = Signal(list)
     changed = Signal()
@@ -386,16 +597,15 @@ class FileGrid(QListWidget):
         self.setIconSize(QSize(130, 165))
         self.setGridSize(QSize(170, 238))
         self.setResizeMode(QListView.Adjust)
-        self.setMovement(QListView.Snap if reorder else QListView.Static)
-        self.setDragDropMode(QListWidget.InternalMove if reorder else QListWidget.NoDragDrop)
-        self.setDefaultDropAction(Qt.MoveAction)
+        self.setMovement(QListView.Static)
+        self.setDragDropMode(QListWidget.DropOnly)      # files from Explorer; reordering is our own drag
         self.setAcceptDrops(True)
+        self.init_reorder(reorder)
         self.setSelectionMode(QListWidget.ExtendedSelection)
         self.setWordWrap(False)
         self.setTextElideMode(Qt.ElideMiddle)
         self.setUniformItemSizes(True)
         self.setSpacing(4)
-        self.model().rowsMoved.connect(lambda *_: self.changed.emit())
 
     def add_file(self, path: str, meta: str):
         name = Path(path).name
@@ -439,8 +649,7 @@ class FileGrid(QListWidget):
                 self.files_dropped.emit(files)
             e.acceptProposedAction()
         else:
-            super().dropEvent(e)
-            self.changed.emit()
+            e.ignore()
 
 
 def file_kind(path: str) -> str:

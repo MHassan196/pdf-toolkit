@@ -59,7 +59,7 @@ PATHS = {
 
 
 @lru_cache(maxsize=512)
-def pixmap(name: str, color: str = "#C3C8D0", size: int = 20, stroke: float = 1.7) -> QPixmap:
+def pixmap(name: str, color: str = "#475467", size: int = 20, stroke: float = 1.7) -> QPixmap:
     d = PATHS.get(name, PATHS["file"])
     svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" '
            f'stroke-width="{stroke}" stroke-linecap="round" stroke-linejoin="round"><path d="{d}"/></svg>')
@@ -75,7 +75,7 @@ def pixmap(name: str, color: str = "#C3C8D0", size: int = 20, stroke: float = 1.
     return pm
 
 
-def icon(name: str, color: str = "#C3C8D0", size: int = 20, active: str | None = None) -> QIcon:
+def icon(name: str, color: str = "#475467", size: int = 20, active: str | None = None) -> QIcon:
     ic = QIcon(pixmap(name, color, size))
     if active:
         ic.addPixmap(pixmap(name, active, size), QIcon.Normal, QIcon.On)
